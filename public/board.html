@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>签到投屏</title>
+  <link rel="stylesheet" href="/assets/style.css" />
+  <link rel="stylesheet" href="/assets/display.css" />
+  <script src="/assets/qr.js"></script>
+</head>
+<body class="board-body">
+  <header class="board-bar">
+    <h1 class="brand" data-icon="scan"><span id="boardTitle">组内签到</span></h1>
+    <nav aria-label="投屏控制">
+      <a class="nav-link" href="/admin" data-icon="arrowLeft" aria-label="返回后台"><span>返回后台</span></a>
+      <button class="nav-link" id="privacyLink" data-icon="hide" aria-label="隐藏姓名"><span>隐藏姓名</span></button>
+      <button class="nav-link" id="fsLink" data-icon="fullscreen" aria-label="全屏显示"><span>全屏显示</span></button>
+    </nav>
+  </header>
+  <main class="board-layout">
+    <section class="code-area" aria-label="签到入口">
+      <h2 id="wifiCallout" data-icon="wifi"><span id="wifiLabel">正在连接</span></h2>
+      <div id="codeBox" class="hidden">
+        <div class="qr-frame"><canvas id="boardQr" role="img" aria-label="签到二维码"></canvas></div>
+        <div id="timerBlock" class="hidden">
+          <div class="countdown"><strong id="qrCountdown">--</strong> 秒后换码</div>
+          <div class="track"><div id="timerBar"></div></div>
+        </div>
+      </div>
+      <div id="codeNotice" data-icon="qr"><span id="noticeText">正在同步</span></div>
+    </section>
+    <section class="board-data">
+      <div class="board-heading"><h2 id="boardWindowLabel">现场签到</h2><span id="boardStatus" class="dot"></span></div>
+      <div id="boardTime"></div>
+      <div class="big-stat"><strong><span id="signedNum">0</span> / <span id="totalNum">0</span></strong> 人已签到</div>
+      <div class="track"><div id="progressInner"></div></div>
+      <div class="board-counts"><span>未签 <b id="unsignedCount">0</b> 人</span><span id="leaveBadge">请假 0 人</span></div>
+      <div class="names">
+        <h3>未签到成员</h3>
+        <div id="unsignedChips" class="chips"></div>
+        <h3>已签到成员<span id="signedCountLabel"></span></h3>
+        <div id="signedChips" class="chips"></div>
+      </div>
+      <div class="board-meta"><span id="boardModeLabel"></span><time id="serverNow"></time></div>
+    </section>
+  </main>
+  <div id="popLayer" aria-live="polite"></div>
+  <script src="/assets/ui.js"></script>
+  <script src="/assets/board.js"></script>
+</body>
+</html>

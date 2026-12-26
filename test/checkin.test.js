@@ -1,0 +1,275 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const os = require('node:os');
+const path = require('node:path');
+const fs = require('node:fs');
+const { ipInCidr, isValidCidr } = require('../src/net');
+const { createApp } = require('../src/server');
+
+test('IP 网段匹配', () => {
+  assert.equal(isValidCidr('192.168.1.0/24'), true);
+  assert.equal(ipInCidr('::ffff:192.168.1.88', '192.168.1.0/24'), true);
+  assert.equal(ipInCidr('192.168.2.1', '192.168.1.0/24'), false);
+});
+
+test('分时段进度、请假互斥、变更规则和停用成员保留历史', async (context) => {
+  const client = await setupServer();
+  context.after(client.close);
+  const login = await client.call('admin', 'POST', '/api/admin/login', { password: 'admin-secret' });
+  assert.equal(login.status, 200);
+  const admin = (path, body) => client.call('admin', body ? 'POST' : 'GET', '/api/admin/' + path, body);
+  await admin('members/import', { text: '甲\n乙' });
+  await admin('settings', { mode: 'auto', requireLanIp: false });
+  const first = await client.call('one', 'POST', '/api/login', { memberId: 1, doCheckin: true });
+  assert.equal(first.data.status, 'normal');
+  await admin('leaves', { memberId: 1, date: '2026-12-25', windowKey: 'all' });
+  const morning = (await admin('overview')).data;
+  assert.equal(morning.stats.signedCount, 1);
+  assert.equal(morning.stats.leaveCount, 0);
+  client.setClock('2026-12-25T14:01:00');
+  const afternoon = (await admin('overview')).data;
+  assert.equal(afternoon.stats.signedCount, 0);
+  assert.equal(afternoon.stats.leaveCount, 1);
+  assert.deepEqual(afternoon.stats.unsignedNames, ['乙']);
+  const automatic = await client.call('one', 'GET', '/api/status');
+  assert.equal(automatic.data.autoSigned.already, false);
+  assert.equal((await admin('overview')).data.stats.leaveCount, 0);
+  client.setClock('2026-12-25T17:00:00');
+  await admin('members/status', { id: 1, active: false });
+  await admin('members/import', { text: '丙' });
+  await admin('settings', { windows: [{ key: 'am', label: '新早签', start: '08:00', end: '08:10', grace: 0 }] });
+  const history = (await admin('summary')).data;
+  assert.equal(history.perMember.length, 2);
+  assert.equal(history.perMember[0].normal, 2);
+  assert.equal(history.perMember[1].absent, 2);
+  const csv = (await admin('export.csv')).data;
+  assert.match(csv, /甲,上午,正常/);
+  assert.match(csv, /甲,下午,正常/);
+});
+
+test('改密重启后不恢复初始密码，管理会话及设备凭证按期撤销', async (context) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'checkin-session-'));
+  let clock = new Date('2026-12-25T08:00:00');
+  const options = { dbPath: path.join(dir, 'local.db'), adminPass: crypto.randomUUID(), nowFn: () => clock };
+  let server = createApp(options);
+  context.after(async () => {
+    await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const session = server.store.createAdminSession();
+  const newPass = crypto.randomUUID();
+  server.store.setAdminPass(newPass);
+  assert.equal(server.store.hasAdminToken(session), false);
+  await server.close();
+  server = createApp(options);
+  const store = server.store;
+  assert.ok(store.verifyAdminPass(newPass));
+  assert.ok(!store.verifyAdminPass(options.adminPass));
+  const second = store.createAdminSession();
+  const id = store.addMember('签到测试');
+  const oldDevice = store.bindDevice(id);
+  store.generateMissingPasses();
+  assert.equal(store.getMemberByDeviceToken(oldDevice), null);
+  const device = store.bindDevice(id);
+  clock = new Date('2026-12-25T20:00:00');
+  assert.equal(store.hasAdminToken(second), false);
+  assert.ok(store.getMemberByDeviceToken(device));
+  clock = new Date('2027-07-01T20:00:00');
+  assert.equal(store.getMemberByDeviceToken(device), null);
+});
+
+test('扫码入场凭证：码过期后仍可在入场时限内签到，手动刷新全场作废', async (t) => {
+  const ctx = await setupServer();
+  t.after(ctx.close);
+  await ctx.call('admin', 'POST', '/api/admin/login', { password: 'admin-secret' });
+  await ctx.call('admin', 'POST', '/api/admin/members/import', { text: '钱七,2468' });
+  await ctx.call('admin', 'POST', '/api/admin/settings', {
+    mode: 'qr', qrTtlSec: 10, passTtlSec: 300,
+    allowedCidrs: ['192.168.10.0/24'],
+    windows: [{ key: 'am', label: '早签', start: '08:00', end: '08:50', grace: 10 }]
+  });
+
+  const info = await ctx.call('admin', 'GET', '/api/qr-info');
+  const k = new URL(info.data.url).searchParams.get('k');
+  // 第 1 次带有效码打开页面拿到入场 Cookie
+  const headers = { 'x-forwarded-for': '192.168.10.41' };
+  const first = await ctx.call('q7', 'GET', '/api/status?k=' + encodeURIComponent(k), null, headers);
+  assert.equal(first.data.qrValid, true);
+  assert.equal(first.data.scanPassToken, undefined);
+  assert.match(first.headers.getSetCookie()[0], /scan_pass=.*HttpOnly/);
+  ctx.setClock('2026-12-25T08:20:40');
+  const after = await ctx.call('q7', 'GET', '/api/status', null, headers);
+  assert.equal(after.data.qrValid, true);
+  assert.equal(after.data.qrFromPass, true);
+  const signed = await ctx.call('q7', 'POST', '/api/login', { memberId: 1, pass: '2468', doCheckin: true }, headers);
+  assert.equal(signed.status, 200);
+  await ctx.call('admin', 'POST', '/api/admin/qr/refresh');
+  assert.equal((await ctx.call('q7', 'GET', '/api/status', null, headers)).data.qrValid, false);
+});
+
+async function setupServer() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-checkin-test-'));
+  let clock = new Date('2026-12-25T08:20:00');
+  const app = createApp({
+    dbPath: path.join(dir, 'test.db'),
+    adminPass: 'admin-secret',
+    trustProxy: true,
+    nowFn: () => new Date(clock.getTime())
+  });
+  const addr = await app.listen(0, '127.0.0.1');
+  const base = `http://127.0.0.1:${addr.port}`;
+  const jars = {};
+
+  async function call(who, method, apiPath, body, headers = {}) {
+    const res = await fetch(base + apiPath, {
+      method,
+      redirect: 'manual',
+      headers: { 'Content-Type': 'application/json', ...(jars[who] ? { cookie: jars[who] } : {}), ...headers },
+      body: body ? JSON.stringify(body) : undefined
+    });
+    const setCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+    if (setCookies.length) {
+      const merged = {};
+      for (const part of `${jars[who] || ''},${setCookies.map((c) => c.split(';')[0]).join(',')}`.split(',')) {
+        const eq = part.trim().indexOf('=');
+        if (eq > 0) merged[part.trim().slice(0, eq)] = part.trim().slice(eq + 1);
+      }
+      jars[who] = Object.entries(merged).filter(([, v]) => v !== '' && !v.endsWith('=""')).map(([k, v]) => `${k}=${v}`).join('; ');
+    }
+    const ct = res.headers.get('content-type') || '';
+    return { status: res.status, data: ct.includes('json') ? await res.json() : await res.text(), headers: res.headers };
+  }
+
+  return {
+    app, base, call,
+    setClock: (s) => { clock = new Date(s); },
+    close: async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  };
+}
+
+test('动态二维码有效期、手动刷新作废、权限保护与扫码签到', async (t) => {
+  const ctx = await setupServer();
+  t.after(ctx.close);
+
+  // 未登录拿不到二维码
+  assert.equal((await ctx.call('anon', 'GET', '/api/qr-info')).status, 401);
+  assert.equal((await ctx.call('anon', 'GET', '/qr')).status, 302);
+  assert.equal((await ctx.call('anon', 'GET', '/api/board')).status, 401);
+  assert.equal((await ctx.call('anon', 'GET', '/board')).status, 302);
+
+  await ctx.call('admin', 'POST', '/api/admin/login', { password: 'admin-secret' });
+  await ctx.call('admin', 'POST', '/api/admin/members/import', { text: '张三,1234\n李四' });
+  await ctx.call('admin', 'POST', '/api/admin/settings', {
+    allowedCidrs: ['192.168.10.0/24'],
+    windows: [{ key: 'am', label: '早签', start: '08:00', end: '08:30', grace: 15 }],
+    qrTtlSec: 60
+  });
+
+  // 获取当前二维码 token
+  let info = await ctx.call('admin', 'GET', '/api/qr-info');
+  assert.equal(info.status, 200);
+  const t1 = new URL(info.data.url).searchParams.get('k');
+  assert.ok(t1);
+
+  // 张三登录（首次不带 doCheckin，只绑定身份）
+  let res = await ctx.call('zs', 'POST', '/api/login', { memberId: 1, pass: '1234' }, { 'x-forwarded-for': '192.168.10.21' });
+  assert.equal(res.status, 200);
+
+  // 无有效二维码直接签到 -> NEED_QR
+  res = await ctx.call('zs', 'POST', '/api/checkin', { qrToken: '' }, { 'x-forwarded-for': '192.168.10.21' });
+  assert.equal(res.status, 400);
+  assert.equal(res.data.code, 'NEED_QR');
+
+  // 带有效二维码签到成功
+  res = await ctx.call('zs', 'POST', '/api/checkin', { qrToken: t1 }, { 'x-forwarded-for': '192.168.10.21' });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.status, 'normal');
+
+  // 李四在宽限内签到记为迟到
+  await ctx.call('ls', 'POST', '/api/login', { memberId: 2 }, { 'x-forwarded-for': '192.168.10.22' });
+  ctx.setClock('2026-12-25T08:40:00');
+  const freshInfo = await ctx.call('admin', 'GET', '/api/qr-info');
+  const tFresh = new URL(freshInfo.data.url).searchParams.get('k');
+  res = await ctx.call('ls', 'POST', '/api/checkin', { qrToken: tFresh }, { 'x-forwarded-for': '192.168.10.22' });
+  assert.equal(res.status, 200);
+  assert.equal(res.data.status, 'late');
+  const retry = await ctx.call('zs', 'POST', '/api/checkin', { qrToken: tFresh }, { 'x-forwarded-for': '192.168.10.23' });
+  assert.equal(retry.data.status, 'normal');
+  assert.equal(retry.data.myCheckins[0].ip, '192.168.10.21');
+  assert.equal(new Date(retry.data.myCheckins[0].ts).getMinutes(), 20);
+
+  // 超过宽限时间（08:46 > 08:30+15）拒绝签到
+  ctx.setClock('2026-12-25T08:46:00');
+  res = await ctx.call('ls', 'POST', '/api/checkin', { qrToken: t1 }, { 'x-forwarded-for': '192.168.10.22' });
+  assert.equal(res.status, 400);
+  assert.equal(res.data.code, 'OUTSIDE_WINDOW');
+
+  // 非签到时段拒绝
+  ctx.setClock('2026-12-25T11:00:00');
+  res = await ctx.call('zs', 'POST', '/api/checkin', { qrToken: t1 }, { 'x-forwarded-for': '192.168.10.21' });
+  assert.equal(res.data.code, 'OUTSIDE_WINDOW');
+
+  // 回时段内，但把有效期设为 10 秒测试到期失效
+  ctx.setClock('2026-12-25T08:25:10');
+  await ctx.call('admin', 'POST', '/api/admin/settings', { qrTtlSec: 10 });
+  info = await ctx.call('admin', 'GET', '/api/qr-info');
+  const t2 = new URL(info.data.url).searchParams.get('k');
+  // 裸请求（不带入场凭证 Cookie）：第 1 秒有效，12 秒后过期
+  const bareStatus = async (token) => (await fetch(`${ctx.base}/api/status?k=${encodeURIComponent(token)}`, { headers: { 'x-forwarded-for': '192.168.10.21' } })).json();
+  assert.equal((await bareStatus(t2)).qrValid, true);
+  ctx.setClock('2026-12-25T08:25:22');
+  assert.equal((await bareStatus(t2)).qrValid, false);
+
+  // 手动刷新立即作废当前时段旧码
+  ctx.setClock('2026-12-25T08:25:03');
+  info = await ctx.call('admin', 'GET', '/api/qr-info');
+  const oldToken = new URL(info.data.url).searchParams.get('k');
+  await ctx.call('admin', 'POST', '/api/admin/qr/refresh');
+  res = await ctx.call('zs', 'GET', `/api/status?k=${encodeURIComponent(oldToken)}`);
+  assert.equal(res.data.qrValid, false);
+});
+
+test('联网自动签模式、暂停开关、请假标记与出勤统计导出', async (t) => {
+  const ctx = await setupServer();
+  t.after(ctx.close);
+  await ctx.call('admin', 'POST', '/api/admin/login', { password: 'admin-secret' });
+  await ctx.call('admin', 'POST', '/api/admin/members/import', { text: '王五\n赵六\n孙七' });
+  await ctx.call('admin', 'POST', '/api/admin/settings', {
+    mode: 'auto',
+    allowedCidrs: ['192.168.10.0/24'],
+    windows: [{ key: 'am', label: '早签', start: '08:00', end: '09:00', grace: 0 }]
+  });
+
+  // 王五绑定设备
+  let res = await ctx.call('ww', 'POST', '/api/login', { memberId: 1 }, { 'x-forwarded-for': '192.168.10.31' });
+  const devCookie = res.headers.getSetCookie().find((c) => c.startsWith('device_token=')).split(';')[0];
+  // 仅设备 Cookie 在组内网打开页面自动签
+  const st = await (await fetch(ctx.base + '/api/status', { headers: { cookie: devCookie, 'x-forwarded-for': '192.168.10.31' } })).json();
+  assert.equal(st.autoSigned.name, '王五');
+  assert.equal(st.autoSigned.already, false);
+
+  // 暂停后不再自动签也不允许手动签
+  await ctx.call('admin', 'POST', '/api/admin/settings', { openEnabled: false });
+  const stPaused = await (await fetch(ctx.base + '/api/status', { headers: { cookie: devCookie, 'x-forwarded-for': '192.168.10.32' } })).json();
+  assert.equal(stPaused.autoSigned, null);
+  await ctx.call('zl', 'POST', '/api/login', { memberId: 2 }, { 'x-forwarded-for': '192.168.10.32' });
+  res = await ctx.call('zl', 'POST', '/api/checkin', {}, { 'x-forwarded-for': '192.168.10.32' });
+  assert.equal(res.data.code, 'PAUSED');
+
+  // 标记赵六请假、孙七缺签，汇总与 CSV 包含
+  await ctx.call('admin', 'POST', '/api/admin/leaves', { memberId: 2, date: '2026-12-25', windowKey: 'all', reason: '外出调研' });
+  res = await ctx.call('admin', 'GET', '/api/admin/summary?from=2026-12-25&to=2026-12-25');
+  const wu = res.data.perMember.find((m) => m.name === '王五');
+  const zl = res.data.perMember.find((m) => m.name === '赵六');
+  const sq = res.data.perMember.find((m) => m.name === '孙七');
+  assert.equal(wu.normal, 1);
+  assert.equal(zl.leave, 1);
+  assert.equal(zl.absent, 0);
+  assert.equal(sq.absent, 1);
+
+  res = await ctx.call('admin', 'GET', '/api/admin/export-summary.csv?from=2026-12-25&to=2026-12-25');
+  assert.ok(res.data.includes('出勤率') && res.data.includes('赵六'));
+  res = await ctx.call('admin', 'GET', '/api/admin/export.csv?date=2026-12-25');
+  assert.ok(res.data.includes('请假') && res.data.includes('外出调研'));
+});

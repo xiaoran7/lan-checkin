@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>签到控制台</title>
+  <link rel="stylesheet" href="/assets/style.css" />
+  <link rel="stylesheet" href="/assets/admin.css" />
+  <script src="/assets/qr.js"></script>
+</head>
+<body>
+  <main id="loginMain">
+    <section class="card" id="adminLoginCard" aria-labelledby="loginHeading">
+      <h1 id="loginHeading" class="brand" data-icon="scan">签到控制台</h1>
+      <form id="adminLoginForm" novalidate>
+        <label class="field">管理密码
+          <input id="adminPass" type="password" required autocomplete="current-password" placeholder="输入管理密码" />
+        </label>
+        <p id="adminLoginErr" class="hidden banner err" role="alert"></p>
+        <button type="submit" class="primary big">登录</button>
+      </form>
+      <p style="margin:14px 0 0;text-align:center"><a href="/">返回签到页</a></p>
+    </section>
+  </main>
+
+  <div id="adminBody" class="hidden admin-shell">
+    <header class="admin-topbar">
+      <h1 class="brand" data-icon="scan"><span id="pageTitle">组内签到</span></h1>
+      <div class="topbar-actions">
+        <a href="/board" target="_blank" class="nav-link" data-icon="monitor" aria-label="投屏大屏"><span>投屏大屏</span></a>
+        <button id="adminLogout" class="nav-link" data-icon="logout" aria-label="退出"><span>退出</span></button>
+      </div>
+    </header>
+    <aside class="admin-sidebar" aria-label="后台导航">
+      <nav class="tabs" role="tablist" aria-label="后台功能" aria-orientation="vertical">
+        <button type="button" role="tab" id="tabbtn-live" class="side-tab active" aria-selected="true" aria-controls="tab-live" data-tab="live" data-icon="grid"><span>总览</span></button>
+        <button type="button" role="tab" id="tabbtn-windows" class="side-tab" aria-selected="false" aria-controls="tab-windows" data-tab="windows" data-icon="calendar" tabindex="-1"><span>时间与规则</span></button>
+        <button type="button" role="tab" id="tabbtn-members" class="side-tab" aria-selected="false" aria-controls="tab-members" data-tab="members" data-icon="users" tabindex="-1"><span>成员与请假</span></button>
+        <button type="button" role="tab" id="tabbtn-summary" class="side-tab" aria-selected="false" aria-controls="tab-summary" data-tab="summary" data-icon="chart" tabindex="-1"><span>出勤统计</span></button>
+        <button type="button" role="tab" id="tabbtn-network" class="side-tab" aria-selected="false" aria-controls="tab-network" data-tab="network" data-icon="shield" tabindex="-1"><span>网段与安全</span></button>
+      </nav>
+      <div class="side-foot">
+        <a href="/qr" data-icon="qr" target="_blank">二维码海报</a>
+        <a href="/" data-icon="external" target="_blank">签到页</a>
+      </div>
+    </aside>
+
+    <main class="admin-workspace">
+        <div id="alert" class="banner hidden" role="status" aria-live="polite"></div>
+
+        <div class="panel-stage">
+          <section id="tab-live" role="tabpanel" aria-labelledby="tabbtn-live" class="tab-panel">
+            <div class="panel-scroll">
+              <div class="control-head">
+                <div class="activity-title">
+                  <h2 id="liveTitle">现场签到</h2>
+                  <span class="badge dot" id="openStatusText"></span>
+                  <span id="liveTime"></span>
+                  <span id="tempCountdownBadge" class="hidden"></span>
+                </div>
+                <div class="hero-actions">
+                  <button id="pauseToggleBtn"></button>
+                  <button id="customSession" class="primary" data-icon="plus">发起活动</button>
+                  <button id="endTempBtn" class="danger hidden">结束临时签到</button>
+                </div>
+              </div>
+
+              <section class="card overview">
+                <div id="focusTitle" class="hidden"></div>
+                <dl class="stats" aria-label="当前场次统计">
+                  <div><dt>已签</dt><dd id="statSigned">0</dd></div>
+                  <div><dt>未签</dt><dd id="statMissing">0</dd></div>
+                  <div><dt>请假</dt><dd id="statLeave">0</dd></div>
+                  <div><dt>本场人数</dt><dd id="statMembers">0</dd></div>
+                </dl>
+                <div class="progress-row">
+                  <div class="track"><div id="attendanceBar"></div></div>
+                  <span id="attendanceRatio"></span>
+                </div>
+              </section>
+
+              <div class="dash-grid">
+                <section class="card qr-card">
+                  <div class="card-head"><h2>现场二维码</h2><a href="/qr" target="_blank" data-icon="external" aria-label="打开二维码海报"></a></div>
+                  <div class="qr-hero-box offline">
+                    <div class="qr-stage">
+                      <div class="qr-frame"><canvas id="adminQrCanvas" role="img" aria-label="现场签到二维码"></canvas></div>
+                      <div class="qr-empty" data-icon="qr"><span id="qrLiveBadge">暂未开放</span></div>
+                    </div>
+                    <div class="qr-controls">
+                      <span class="qr-timer-line"><strong id="qrLeftSec">--</strong> 秒后换码</span>
+                      <span id="fixedCode" class="hidden">联网自动签到</span>
+                      <button id="refreshQrNow" class="small" data-icon="refresh">换码</button>
+                    </div>
+                  </div>
+                </section>
+                <section class="card attendance-detail">
+                  <h2>未签名单</h2>
+                  <div id="unsignedSideBox"></div>
+                  <h2>最近签到</h2>
+                  <div id="recentFeedBox"></div>
+                </section>
+              </div>
+
+              <div class="toolbar activity-toolbar">
+                <label>日期 <input type="date" id="viewDate" /></label>
+                <label>统计场次 <select id="viewWindow"><option value="">跟随现场</option></select></label>
+                <button type="button" id="refreshBtn" class="small" data-icon="refresh" aria-label="刷新数据"></button>
+                <a class="button small" id="exportDayBtn" data-icon="download" href="#">导出当日 CSV</a>
+              </div>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="当日全部记录">
+                <table aria-label="当日全部记录">
+                  <thead><tr><th>姓名</th><th>时段</th><th>状态</th><th>时间</th><th>来源 IP</th><th>备注 / 原因</th></tr></thead>
+                  <tbody id="recordsBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section id="tab-windows" role="tabpanel" aria-labelledby="tabbtn-windows" class="tab-panel hidden">
+            <div class="panel-scroll">
+              <h2 class="section-title">时间与规则</h2>
+              <div class="form-card">
+                <div class="row">
+                  <label>签到标题 <input id="siteTitleInput" maxlength="20" required /></label>
+                  <div class="field-block">
+                    <div class="field-help"><label for="modeInput" style="margin:0">签到方式</label> <span id="modeHelpSlot"></span></div>
+                    <select id="modeInput"><option value="qr">动态扫码签到</option><option value="auto">联网自动签到</option></select>
+                  </div>
+                </div>
+                <label class="field"><span>目标 Wi-Fi 名称 <span id="wifiNameHelp"></span></span><input id="targetSsidFormInput" maxlength="32" placeholder="例如 Office_5G，留空则不显示具体名称" /></label>
+                <label class="switch-line"><input type="checkbox" id="openEnabledInput" />开放签到</label>
+              </div>
+              <div class="form-card">
+                <div class="win-editor-block">
+                  <div class="field-help">签到时段与迟到宽限 <span id="graceHelpSlot"></span></div>
+                  <div id="windowsEditor"></div>
+                  <button type="button" id="addWinBtn" class="small">+ 增加时段</button>
+                </div>
+              </div>
+            </div>
+            <div class="panel-footer"><button type="button" id="saveRulesBtn" class="primary">保存时间与规则</button></div>
+          </section>
+
+          <section id="tab-members" role="tabpanel" aria-labelledby="tabbtn-members" class="tab-panel hidden">
+            <div class="panel-scroll">
+              <h2 class="section-title">成员与请假</h2>
+              <div class="form-card" style="margin-bottom:16px">
+                <div class="field-help" style="justify-content:space-between">
+                  <span>批量导入成员</span>
+                  <span style="display:inline-flex;align-items:center;gap:8px">
+                    <span id="importHelpSlot"></span>
+                    <button type="button" id="genPassBtn" class="small">生成缺失口令</button>
+                  </span>
+                </div>
+                <form id="importForm">
+                  <label for="importText" class="sr-only">成员名单文本</label>
+                  <textarea id="importText" rows="3" placeholder="张三,1234&#10;李四,5678"></textarea>
+                  <div style="display:flex;align-items:center;gap:12px;margin-top:10px">
+                    <button type="submit" class="primary small">导入</button>
+                    <span id="importResult" class="muted" aria-live="polite"></span>
+                  </div>
+                </form>
+              </div>
+              <div class="toolbar">
+                <label class="search-field" data-icon="search"><input type="search" id="memberFilter" aria-label="搜索成员" placeholder="搜索成员" /></label>
+                <label>请假日期 <input type="date" id="leaveDate" /></label>
+              </div>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="成员列表滚动区">
+                <table aria-label="成员列表">
+                  <thead><tr><th scope="col">姓名</th><th scope="col">口令</th><th scope="col">状态</th><th scope="col">当天请假</th><th scope="col">操作</th></tr></thead>
+                  <tbody id="membersBody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="panel-footer"><span class="footer-note">请假不计入未签名单；成员再次签到会自动撤销请假</span></div>
+          </section>
+
+          <section id="tab-summary" role="tabpanel" aria-labelledby="tabbtn-summary" class="tab-panel hidden">
+            <div class="panel-scroll">
+              <h2 class="section-title">出勤统计</h2>
+              <div class="toolbar">
+                <button type="button" class="small" data-days="1">今天</button>
+                <button type="button" class="small" data-days="7">近 7 天</button>
+                <button type="button" class="small" data-days="30">近 30 天</button>
+                <label>开始日期 <input type="date" id="sumFrom" /></label>
+                <label>结束日期 <input type="date" id="sumTo" /></label>
+                <button type="button" id="sumQueryBtn" class="primary">查询</button>
+              </div>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="出勤汇总表滚动区">
+                <table aria-label="出勤汇总表">
+                  <thead><tr><th scope="col">姓名</th><th scope="col">应签</th><th scope="col">正常</th><th scope="col">迟到</th><th scope="col">请假</th><th scope="col">缺签</th><th scope="col">出勤率</th></tr></thead>
+                  <tbody id="summaryBody"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="panel-footer">
+              <button type="button" id="rangeDetailBtn">导出区间明细</button>
+              <button type="button" id="sumExportBtn" class="primary">导出出勤汇总</button>
+            </div>
+          </section>
+
+          <section id="tab-network" role="tabpanel" aria-labelledby="tabbtn-network" class="tab-panel hidden">
+            <div class="panel-scroll">
+              <h2 class="section-title">网段与安全</h2>
+              <div class="form-card" style="margin-bottom:16px">
+                <div class="field">
+                  <div class="field-help"><label for="publicBaseUrlInput" style="margin:0">公网访问地址</label> <span id="publicBaseHelpSlot"></span></div>
+                  <input id="publicBaseUrlInput" placeholder="https://checkin.example.com" />
+                </div>
+                <label class="switch-line"><input type="checkbox" id="requireLanIpInput" />限制目标 Wi-Fi 网络（IP 白名单）<span id="lanHelpSlot"></span></label>
+                <div class="field" style="margin-top:10px;margin-bottom:0">
+                  <label for="cidrInput" class="field-help">允许的 IP 网段（CIDR）</label>
+                  <textarea id="cidrInput" rows="2"></textarea>
+                </div>
+              </div>
+
+              <div class="form-card" style="margin-bottom:16px">
+                <div class="field-help" style="justify-content:space-between">
+                  <span>最近访问来源</span><span id="recentIpHelpSlot"></span>
+                </div>
+                <button type="button" class="small" id="refreshRecentIpBtn">刷新来源</button>
+                <div id="recentIpBox" style="margin-top:10px"></div>
+              </div>
+
+              <div class="form-card">
+                <div class="row">
+                  <div class="field-block">
+                    <div class="field-help"><label for="qrTtlInput" style="margin:0">二维码有效期（秒）</label> <span id="qrTtlHelp"></span></div>
+                    <input type="number" id="qrTtlInput" min="10" max="3600" required />
+                  </div>
+                  <div class="field-block">
+                    <div class="field-help"><label for="passTtlInput" style="margin:0">入场后签到时限（分钟）</label> <span id="passTtlHelp"></span></div>
+                    <input type="number" id="passTtlInput" min="1" max="60" required />
+                  </div>
+                </div>
+                <label class="field">修改管理密码<input id="newAdminPass" type="password" autocomplete="new-password" placeholder="不改请留空" /></label>
+                <label class="switch-line"><input type="checkbox" id="requirePassInput" />强制个人口令<span id="personalPassHelp"></span></label>
+              </div>
+            </div>
+            <div class="panel-footer"><button type="button" id="saveNetBtn" class="primary">保存网络与安全设置</button></div>
+          </section>
+        </div>
+
+    </main>
+    <nav class="mobile-bottom-nav" aria-label="后台导航">
+    <button type="button" data-mtab="live" class="active" data-icon="grid">总览</button>
+    <button type="button" data-mtab="windows" data-icon="calendar">规则</button>
+    <button type="button" data-mtab="members" data-icon="users">成员</button>
+    <button type="button" data-mtab="summary" data-icon="chart">统计</button>
+    <button type="button" data-mtab="network" data-icon="shield">网络</button>
+    </nav>
+  </div>
+
+  <script src="/assets/ui.js"></script>
+  <script src="/assets/admin.js" defer></script>
+</body>
+</html>

@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>签到二维码海报</title>
+  <link rel="stylesheet" href="/assets/style.css" />
+  <script src="/assets/qr.js"></script>
+  <link rel="stylesheet" href="/assets/display.css" />
+</head>
+<body class="poster-body">
+  <nav class="poster-nav" aria-label="页面导航">
+    <a class="nav-link" data-icon="arrowLeft" href="/admin">返回后台</a>
+    <a class="nav-link" data-icon="monitor" href="/board" target="_blank">投屏大屏</a>
+  </nav>
+  <main class="poster card">
+    <h1 id="posterHeading" data-icon="scan"><span id="pTitle">组内签到</span></h1>
+    <p data-icon="wifi"><span id="pSsidHint">正在连接</span></p>
+    <div class="qr-frame hidden"><canvas id="pCanvas" role="img" aria-label="签到二维码"></canvas></div>
+    <div class="countdown hidden"><strong id="pCountdown">--</strong> 秒后换码</div>
+    <div id="pUrl" role="status"></div>
+    <div class="actions">
+      <button type="button" data-icon="refresh" id="pRefreshBtn" class="hidden">换码</button>
+      <button type="button" id="pPrintBtn" class="hidden">打印二维码</button>
+    </div>
+  </main>
+  <script src="/assets/ui.js"></script>
+  <script>
+    let curUrl = '';
+    async function load() {
+      const r = await fetch('/api/qr-info');
+      if (r.status === 401) { window.location.href = '/admin?next=/qr'; return; }
+      const d = await r.json();
+      if (!r.ok) throw new Error('加载失败');
+      document.getElementById('pTitle').textContent = d.siteTitle;
+      const dynamic = d.mode === 'qr';
+      const url = dynamic ? d.url : d.baseUrl;
+      document.querySelector('.qr-frame').classList.toggle('hidden', dynamic && !d.available);
+      document.querySelector('.countdown').classList.toggle('hidden', !dynamic || !d.available);
+      document.getElementById('pPrintBtn').classList.toggle('hidden', dynamic);
+      document.getElementById('pRefreshBtn').classList.toggle('hidden', !dynamic || !d.available);
+      document.getElementById('pUrl').textContent = dynamic && !d.available ? '当前未开放签到' : dynamic ? '' : d.baseUrl;
+      document.getElementById('pSsidHint').textContent = d.targetWifiSsid ? `请先连接 ${d.targetWifiSsid}` : '请扫码签到';
+      if (url !== curUrl) {
+        window.QR.toCanvas(document.getElementById('pCanvas'), url, 10, 4);
+        curUrl = url;
+      }
+      document.getElementById('pCountdown').textContent = d.remainingSec;
+    }
+    document.getElementById('pRefreshBtn').onclick = () => UI.openModal({
+      title: '立即换码？', confirmText: '确认换码',
+      bodyHtml: '旧码和已领取的扫码资格将立即失效，未完成签到的成员需要重新扫码。',
+      onConfirm: async () => {
+        const response = await fetch('/api/admin/qr/refresh', { method: 'POST' });
+        if (!response.ok) throw new Error('换码失败，请重新登录后再试');
+        await load();
+      }
+    });
+    document.getElementById('pPrintBtn').addEventListener('click', () => window.print());
+    async function poll() {
+      try {
+        await load();
+      } catch {
+        document.querySelector('.qr-frame').classList.add('hidden');
+        document.getElementById('pRefreshBtn').classList.add('hidden');
+        document.getElementById('pPrintBtn').classList.add('hidden');
+        document.querySelector('.countdown').classList.add('hidden');
+        document.getElementById('pUrl').textContent = '连接中断，正在重试';
+      }
+      setTimeout(poll, 1000);
+    }
+    poll();
+  </script>
+</body>
+</html>

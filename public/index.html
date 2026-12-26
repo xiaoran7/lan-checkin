@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0755ed" />
+  <title>组内签到</title>
+  <link rel="stylesheet" href="/assets/style.css" />
+  <link rel="stylesheet" href="/assets/mobile.css" />
+</head>
+<body>
+  <header class="m-topbar">
+    <div>
+      <h1 class="brand" data-icon="scan"><span id="siteTitle">组内签到</span></h1>
+      <span id="netBadge" class="badge muted" data-icon="wifi"><span id="networkStatus">检测中</span></span>
+    </div>
+  </header>
+  <main class="m-page">
+    <section class="m-hero" id="stateBox" aria-labelledby="heroTitle">
+      <div class="dial">
+        <div id="heroIcon" data-icon="clock"></div>
+        <h2 id="heroTitle" aria-live="polite">正在加载</h2>
+        <strong id="deadline" role="timer" hidden></strong>
+      </div>
+      <div id="heroSub">正在检测签到条件</div>
+    </section>
+    <section class="step-card hidden" id="networkGuide">
+      <h2>连接指引</h2>
+      <div class="step-row">
+        <span class="step-num">1</span>
+        <div>
+          <strong>打开手机 Wi-Fi 设置</strong>
+          <p>连接 <strong id="targetSsidText">目标 Wi-Fi</strong></p>
+        </div>
+      </div>
+      <div class="step-row">
+        <span class="step-num">2</span>
+        <div>
+          <strong>确认网络状态</strong>
+          <p id="networkNext">网络验证通过后，请扫描现场最新二维码。</p>
+        </div>
+      </div>
+      <div class="muted" style="font-size:12px;margin-top:8px">当前来源 IP：<span id="myIp">-</span></div>
+    </section>
+
+    <div id="alert" class="banner hidden" role="status" aria-live="polite"></div>
+
+    <section class="step-card hidden" id="loginCard" aria-labelledby="loginTitle">
+      <div class="card-head">
+        <h2 id="loginTitle">选择你的姓名</h2>
+        <span id="bindHelpSlot"></span>
+      </div>
+      <form id="loginForm" novalidate>
+        <div class="search-field" data-icon="search">
+          <label for="memberSearch" class="sr-only">搜索姓名</label>
+          <input id="memberSearch" type="search" placeholder="搜索姓名" autocomplete="off" />
+        </div>
+        <div id="memberGrid" class="member-grid" role="radiogroup" aria-label="成员姓名"></div>
+
+        <div class="field hidden" id="passLabel">
+          <label for="passInput" style="display:block;margin-bottom:6px">个人口令</label>
+          <div class="pass-wrap">
+            <input id="passInput" type="password" inputmode="numeric" autocomplete="off" placeholder="输入你的个人口令" />
+            <button type="button" class="pass-toggle" id="togglePassBtn" aria-label="显示口令" data-icon="eye"></button>
+          </div>
+        </div>
+
+        <div id="formErr" class="banner err hidden" role="alert"></div>
+        <button type="submit" id="bindBtn" class="primary big">确认签到</button>
+      </form>
+    </section>
+
+    <section class="step-card hidden" id="signCard" aria-labelledby="currentNameHeading">
+      <div class="card-head">
+        <div>
+          <div class="muted" style="font-size:12px">已绑定本机身份</div>
+          <h2 id="currentNameHeading" style="font-size:22px;margin-top:2px"><span id="currentName"></span></h2>
+        </div>
+        <button id="logoutBtn" type="button" class="small">切换人员</button>
+      </div>
+      <label class="field" for="noteInput">备注（选填）
+        <input id="noteInput" maxlength="100" placeholder="如外出公干" />
+      </label>
+      <div id="signErr" class="banner err hidden" role="alert"></div>
+      <button id="checkinBtn" type="button" class="primary big">一键签到</button>
+    </section>
+
+    <section class="step-card schedule" aria-label="今日签到时段">
+      <h2>今日时段</h2>
+      <div id="winStrip"></div>
+    </section>
+    <footer>
+      服务器时间 <span id="serverTime">--</span> · <span id="modeLabel">动态扫码签到</span>
+    </footer>
+  </main>
+  <script src="/assets/ui.js"></script>
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>

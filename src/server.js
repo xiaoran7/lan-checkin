@@ -1,0 +1,424 @@
+'use strict';
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const { saveSettings, validateWindows, toMinutes, hm: hhmm } = require('./settings');
+const { openDb } = require('./db');
+const { normalizeIp, ipInCidr, isIpAllowed, todayStr, getLocalNetworks } = require('./net');
+const { issueQrToken, verifyQrToken, issueAccessPass, verifyAccessPass } = require('./token');
+const { fmtTime, checkinStatus, attendance, summarizeAttendance, progress } = require('./stats');
+
+const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.svg': 'image/svg+xml' };
+const PROTECTED_HTML_PAGES = { '/qr': 'qr.html', '/board': 'board.html' };
+
+function parseCookies(header) {
+  const out = {};
+  for (const part of String(header || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    try { out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim()); } catch {}
+  }
+  return out;
+}
+
+function activeWindow(windows, now) {
+  const cur = now.getHours() * 60 + now.getMinutes();
+  return windows.find((w) => toMinutes(w.start) <= cur && cur <= toMinutes(w.end) + Number(w.grace || 0)) || null;
+}
+
+function effectiveWindow(settings, now) {
+  const win = settings.temporary?.tempUntil > now.getTime() ? settings.temporary : activeWindow(settings.windows, now);
+  return { window: win, phase: win ? windowPhase(win, now) : null, scope: todayStr(now) + '/' + (win?.key || 'closed') };
+}
+
+function windowPhase(win, now) {
+  const cur = now.getHours() * 60 + now.getMinutes();
+  return cur > toMinutes(win.end) ? 'late' : 'normal';
+}
+
+function csvEscape(val) {
+  const s = String(val ?? '');
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function createApp(options = {}) {
+  const dbPath = options.dbPath || process.env.CHECKIN_DB || path.join(__dirname, '..', 'data', 'checkin.db');
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const nowFn = options.nowFn || (() => new Date());
+  const store = openDb(dbPath, nowFn);
+  store.getOrInitAdminHash(options.adminPass || process.env.ADMIN_PASSWORD);
+  store.getQrSecret();
+
+  const trustProxy = options.trustProxy !== undefined ? options.trustProxy : process.env.TRUST_PROXY === '1';
+  const secureCookie = process.env.CHECKIN_SECURE_COOKIE === '1';
+  const attempts = new Map();
+  const recentIps = new Map();
+
+  function noteClientIp(ip) {
+    const now = Date.now();
+    const entry = recentIps.get(ip) || { ip, count: 0 };
+    entry.count += 1;
+    entry.lastSeen = new Date(now).toISOString();
+    recentIps.set(ip, entry);
+    for (const [k, v] of recentIps) if (now - new Date(v.lastSeen).getTime() > 30 * 60_000) recentIps.delete(k);
+    if (recentIps.size > 50) recentIps.delete(recentIps.keys().next().value);
+  }
+
+  function listRecentIps() {
+    const now = Date.now();
+    return [...recentIps.values()]
+      .filter((v) => now - new Date(v.lastSeen).getTime() <= 30 * 60_000)
+      .sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
+  }
+
+  function isRateLimited(key) {
+    const now = Date.now();
+    if (attempts.size >= 256) {
+      for (const [entry, times] of attempts) if (now - times.at(-1) >= 60000) attempts.delete(entry);
+    }
+    const list = (attempts.get(key) || []).filter((t) => now - t < 60_000);
+    attempts.set(key, list);
+    if (list.length >= (key.startsWith('sign:') ? 60 : 10)) return true;
+    list.push(now);
+    return false;
+  }
+
+  function clientIp(req) {
+    if (trustProxy && req.headers['x-forwarded-for']) return normalizeIp(String(req.headers['x-forwarded-for']).split(',')[0]);
+    return normalizeIp(req.socket.remoteAddress);
+  }
+
+  function send(res, status, data, headers = {}) {
+    const body = data === null ? '' : (typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data));
+    const type = typeof data === 'object' && data !== null && !Buffer.isBuffer(data) ? 'application/json; charset=utf-8' : undefined;
+    res.writeHead(status, { ...(type ? { 'Content-Type': type } : {}), 'Cache-Control': 'no-store', ...headers });
+    res.end(body);
+  }
+
+  function readJson(req) {
+    return new Promise((resolve, reject) => {
+      let size = 0;
+      const chunks = [];
+      req.on('data', (chunk) => {
+        size += chunk.length;
+        if (size > 256 * 1024) { reject(new Error('请求内容过大')); req.destroy(); return; }
+        chunks.push(chunk);
+      });
+      req.on('end', () => {
+        try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}); }
+        catch { reject(new Error('JSON 格式错误')); }
+      });
+      req.on('error', reject);
+    });
+  }
+
+  function cookie(name, value, maxAge) {
+    const parts = [`${name}=${encodeURIComponent(value)}`, 'Path=/', 'HttpOnly', 'SameSite=Lax'];
+    if (maxAge !== undefined) parts.push(`Max-Age=${maxAge}`);
+    if (secureCookie || String(store.getMeta('public_base_url') || '').startsWith('https://')) parts.push('Secure');
+    return parts.join('; ');
+  }
+
+  function checkOrigin(req) {
+    if (!req.headers.origin) return true;
+    try { return new URL(req.headers.origin).host === req.headers.host; } catch { return false; }
+  }
+
+  function buildQrInfo(settings, now = nowFn()) {
+    const publicBase = String(settings.publicBaseUrl || '').replace(/\/+$/, '');
+    const qr = issueQrToken(store, now.getTime(), settings.qrTtlSec, effectiveWindow(settings, now).scope);
+    if (publicBase) {
+      const url = `${publicBase}/?k=${encodeURIComponent(qr.token)}`;
+      return { url, baseUrl: `${publicBase}/`, address: new URL(publicBase).host, port: Number(process.env.PORT || 8080), token: qr.token, expiresAt: qr.expiresAt, remainingSec: qr.remainingSec, ttlSec: settings.qrTtlSec };
+    }
+    const nets = getLocalNetworks().filter((n) => !/vEthernet|WSL|Tailscale/i.test(n.name));
+    const usableCidrs = settings.allowedCidrs.filter((c) => c !== '127.0.0.1/32' && c !== '0.0.0.0/0');
+    const matched = nets.filter((n) => usableCidrs.some((c) => ipInCidr(n.address, c)));
+    const candidates = matched.length ? matched : nets;
+    const address = candidates[0] ? candidates[0].address : '127.0.0.1';
+    const port = Number(process.env.PORT || 8080);
+    const url = `http://${address}:${port}/?k=${encodeURIComponent(qr.token)}`;
+    return { url, baseUrl: `http://${address}:${port}/`, address, port, token: qr.token, expiresAt: qr.expiresAt, remainingSec: qr.remainingSec, ttlSec: settings.qrTtlSec };
+  }
+
+  function performCheckin(res, member, ip, body, cookies, bind = false) {
+    const settings = store.getSettings();
+    const now = nowFn();
+    if (!settings.openEnabled) return send(res, 403, { ok: false, error: '签到已暂停', code: 'PAUSED' });
+    if (settings.requireLanIp && !isIpAllowed(ip, settings.allowedCidrs)) return outsideNetwork(res);
+    const { window: win, scope } = effectiveWindow(settings, now);
+    if (!win) return send(res, 400, { ok: false, error: '当前不在签到时段内', code: 'OUTSIDE_WINDOW' });
+    if (settings.mode === 'qr' && !verifyAccessPass(store, cookies.scan_pass, now.getTime(), scope)
+      && !verifyQrToken(store, body.qrToken, now.getTime(), settings.qrTtlSec, scope).ok) {
+      return send(res, 400, { ok: false, error: '请扫描现场最新二维码', code: 'NEED_QR' });
+    }
+    const date = todayStr(now);
+    const inserted = store.recordCheckin(member.id, date, win.key, ip, body.note, now.toISOString());
+    const myCheckins = store.getMemberCheckinsForDate(member.id, date);
+    const first = myCheckins.find(entry => entry.window_key === win.key);
+    const status = checkinStatus(first.ts, { end: first.deadline || win.end });
+    const message = inserted ? win.label + ' · ' + (status === 'late' ? '迟到签到成功' : '签到成功') : '本场已签到，保留首次记录';
+    return send(res, 200, { ok: true, message, status, window: win, myCheckins }, bind ? bindCookies(member.id) : {});
+  }
+
+  function outsideNetwork(res) {
+    return send(res, 403, { ok: false, error: '请先连接目标 Wi-Fi 后重试', code: 'OUTSIDE_NETWORK' });
+  }
+
+  function bindCookies(id) {
+    return { 'Set-Cookie': [
+      cookie('session', store.createSession(id), 12 * 3600),
+      cookie('device_token', store.bindDevice(id), 180 * 24 * 3600)
+    ] };
+  }
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      const pathname = url.pathname;
+      const ip = clientIp(req);
+      const cookies = parseCookies(req.headers.cookie);
+
+      if (!['GET', 'HEAD'].includes(req.method) && !checkOrigin(req)) return send(res, 403, { ok: false, error: '非法的请求来源' });
+
+      if (pathname === '/') return send(res, 200, fs.readFileSync(path.join(PUBLIC_DIR, 'index.html')), { 'Content-Type': MIME['.html'] });
+      if (pathname === '/admin') return send(res, 200, fs.readFileSync(path.join(PUBLIC_DIR, 'admin.html')), { 'Content-Type': MIME['.html'] });
+      if (PROTECTED_HTML_PAGES[pathname]) {
+        if (!store.hasAdminToken(cookies.admin_session)) {
+          return send(res, 302, null, { Location: `/admin?next=${encodeURIComponent(pathname)}` });
+        }
+        return send(res, 200, fs.readFileSync(path.join(PUBLIC_DIR, PROTECTED_HTML_PAGES[pathname])), { 'Content-Type': MIME['.html'] });
+      }
+      if (pathname.startsWith('/assets/')) {
+        const file = path.join(PUBLIC_DIR, path.basename(pathname));
+        if (path.extname(file) === '.html' || !fs.existsSync(file) || !MIME[path.extname(file)]) return send(res, 404, 'Not Found');
+        return send(res, 200, fs.readFileSync(file), { 'Content-Type': MIME[path.extname(file)] });
+      }
+
+      const body = req.method === 'POST' ? await readJson(req) : {};
+      const settings = store.getSettings();
+      const networkOk = !settings.requireLanIp || isIpAllowed(ip, settings.allowedCidrs);
+      const deviceMember = store.getMemberByDeviceToken(cookies.device_token);
+      const member = store.getSessionMember(cookies.session) || deviceMember;
+
+      if (req.method === 'GET' && pathname === '/api/status') {
+        noteClientIp(ip);
+        const now = nowFn();
+        const windows = settings.windows.slice();
+        const eff = effectiveWindow(settings, now);
+        const currentWindow = eff.window;
+        const closesAt = currentWindow && (currentWindow.tempUntil ||
+          new Date(todayStr(now) + 'T' + currentWindow.end + ':00').getTime() + (currentWindow.grace + 1) * 60000);
+        const nowMs = now.getTime();
+        const kToken = url.searchParams.get('k');
+        const eligible = networkOk && settings.openEnabled && currentWindow;
+        const qrResult = eligible && settings.mode === 'qr'
+          ? verifyQrToken(store, kToken, nowMs, settings.qrTtlSec, eff.scope) : { ok: false };
+        const passValid = eligible && verifyAccessPass(store, cookies.scan_pass, nowMs, eff.scope);
+        const granted = Boolean(eligible && (settings.mode === 'auto' || qrResult.ok || passValid));
+        const headers = {};
+        let passExpiresAt = passValid ? Number(cookies.scan_pass.split('.')[0]) * 1000 : null;
+        if (qrResult.ok) {
+          const pass = issueAccessPass(store, nowMs, settings.passTtlSec, eff.scope);
+          passExpiresAt = pass.expiresAt;
+          headers['Set-Cookie'] = cookie('scan_pass', pass.token, settings.passTtlSec);
+        }
+        let autoSigned = null;
+        if (settings.mode === 'auto' && deviceMember && networkOk && currentWindow && settings.openEnabled) {
+          const already = store.getMemberCheckinsForDate(deviceMember.id, todayStr(now)).some((c) => c.window_key === currentWindow.key);
+          if (!already) store.recordCheckin(deviceMember.id, todayStr(now), currentWindow.key, ip, '', now.toISOString());
+          autoSigned = { name: deviceMember.name, window: currentWindow.label, already };
+        }
+        const myCheckins = member ? store.getMemberCheckinsForDate(member.id, todayStr(now)) : [];
+        if (member) {
+          for (const activity of store.dayActivities(todayStr(now))) {
+            if (activity.key !== currentWindow?.key && !windows.some(win => win.key === activity.key) &&
+                myCheckins.some(row => row.window_key === activity.key)) windows.push(activity);
+          }
+        }
+        const leaveWindows = member ? store.listLeaves({ date: todayStr(now) }).filter((l) => l.member_id === member.id).map((l) => l.window_key) : [];
+        return send(res, 200, {
+          ok: true, ip, networkOk, requireLanIp: settings.requireLanIp,
+          siteTitle: settings.siteTitle, mode: settings.mode, openEnabled: settings.openEnabled,
+          qrTtlSec: settings.qrTtlSec,
+          serverTime: `${todayStr(now)} ${hhmm(now)}`, nowMs: now.getTime(), date: todayStr(now),
+          windows: currentWindow?.tempUntil ? [currentWindow, ...windows] : windows,
+          currentWindow, currentPhase: eff.phase, closesAt,
+          member: member || null, deviceMember: deviceMember || null, autoSigned,
+          targetWifiSsid: settings.targetWifiSsid,
+          passExpiresAt, qrFromPass: Boolean(passValid && !qrResult.ok), qrValid: granted, qrError: granted ? null : qrResult.reason,
+          memberOptions: granted && !member ? store.listActiveMemberOptions() : [],
+          requirePersonalPass: settings.requirePersonalPass,
+          myCheckins, leaveWindows
+        }, headers);
+      }
+
+      const protectedApi = pathname === '/api/board' || pathname === '/api/qr-info' ||
+        (pathname.startsWith('/api/admin/') && pathname !== '/api/admin/login');
+      if (protectedApi && !store.hasAdminToken(cookies.admin_session)) {
+        return send(res, 401, { ok: false, error: '请先登录管理后台' });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/qr-info') {
+        return send(res, 200, { ok: true, targetWifiSsid: settings.targetWifiSsid, siteTitle: settings.siteTitle, mode: settings.mode, available: Boolean(settings.openEnabled && effectiveWindow(settings, nowFn()).window), ...buildQrInfo(settings) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/admin/qr/refresh') {
+        store.bumpQrGen();
+        return send(res, 200, { ok: true, ...buildQrInfo(settings) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/login') {
+        if (!networkOk) return outsideNetwork(res);
+        const m = body.memberId ? store.getMemberById(Number(body.memberId)) : store.findMemberByName(body.name);
+        if (!m || !m.active) return send(res, 404, { ok: false, error: '名单中没有这个姓名或未启用' });
+        if (isRateLimited('login:' + ip + ':' + m.id)) return send(res, 429, { ok: false, error: '尝试太频繁，请稍后再试' });
+        if (settings.requirePersonalPass || m.pass_hash) {
+          if (!m.pass_hash || !store.verifySecret(String(body.pass || ''), m.pass_hash)) return send(res, 401, { ok: false, error: '个人口令错误' });
+        }
+        if (body.doCheckin) return performCheckin(res, m, ip, body, cookies, true);
+        return send(res, 200, { ok: true, member: { id: m.id, name: m.name } }, bindCookies(m.id));
+      }
+
+      if (req.method === 'POST' && pathname === '/api/logout') {
+        store.deleteSession(cookies.session);
+        store.deleteDevice(cookies.device_token);
+        return send(res, 200, { ok: true }, { 'Set-Cookie': [cookie('session', '', 0), cookie('device_token', '', 0), cookie('scan_pass', '', 0)] });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/checkin') {
+        if (isRateLimited('sign:' + ip + ':' + member?.id)) return send(res, 429, { ok: false, error: '操作太频繁，请稍后再试' });
+        if (!member) return send(res, 401, { ok: false, error: '请先选择姓名绑定身份', code: 'NEED_LOGIN' });
+        return performCheckin(res, member, ip, body, cookies);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/admin/login') {
+        if (isRateLimited('admin:' + ip)) return send(res, 429, { ok: false, error: '尝试太频繁，请稍后再试' });
+        if (!store.verifyAdminPass(String(body.password || ''))) return send(res, 401, { ok: false, error: '管理密码错误' });
+        const token = store.createAdminSession();
+        return send(res, 200, { ok: true }, { 'Set-Cookie': cookie('admin_session', token, 12 * 3600) });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/admin/logout') {
+        store.deleteAdminSession(cookies.admin_session);
+        return send(res, 200, { ok: true }, { 'Set-Cookie': cookie('admin_session', '', 0) });
+      }
+
+      if (req.method === 'GET' && (pathname === '/api/admin/overview' || pathname === '/api/board')) {
+        const now = nowFn();
+        const today = todayStr(now);
+        const board = pathname === '/api/board';
+        const date = board ? today : url.searchParams.get('date') || today;
+        const currentWindow = effectiveWindow(settings, now).window;
+        const report = attendance(store, date, date, now);
+        const windows = report.windows.map(({ roster, ...win }) => win).sort((first, second) => first.start.localeCompare(second.start));
+        const selected = !board && windows.find(win => win.key === url.searchParams.get('window'));
+        const focus = selected || (date === today && currentWindow) || (!board && windows.at(-1)) || null;
+        const { stats, signedNames } = progress(report, focus?.key);
+        const live = {
+          ok: true, date, siteTitle: settings.siteTitle, currentWindow, stats,
+          qr: buildQrInfo(settings, now), serverNow: today + ' ' + hhmm(now)
+        };
+        if (board) {
+          const { mode, openEnabled, targetWifiSsid } = settings;
+          const { url, baseUrl, remainingSec, ttlSec } = live.qr;
+          return send(res, 200, { ...live, qr: { url, baseUrl, remainingSec, ttlSec },
+            settings: { mode, openEnabled, targetWifiSsid }, signedNames });
+        }
+        return send(res, 200, {
+          ...live, settings, windows, focus, members: report.members, checkins: report.checkins, leaves: report.leaves,
+          leaveOptions: [...report.activities.values()].map(({ key, label, start }) => ({ key, label, start })),
+          recentClientIps: listRecentIps()
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/admin/members/import') {
+        return send(res, 200, { ok: true, ...store.importMembers(body.text || '') });
+      }
+      if (req.method === 'POST' && pathname === '/api/admin/members/status') {
+        store.setMemberActive(Number(body.id), Boolean(body.active));
+        return send(res, 200, { ok: true });
+      }
+      if (req.method === 'POST' && pathname === '/api/admin/members/pass') {
+        store.setMemberPass(Number(body.id), body.pass ? String(body.pass) : '');
+        return send(res, 200, { ok: true });
+      }
+      if (req.method === 'POST' && pathname === '/api/admin/members/gen-pass') {
+        return send(res, 200, { ok: true, assigned: store.generateMissingPasses() });
+      }
+      if (req.method === 'POST' && pathname === '/api/admin/leaves') {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date || '')) return send(res, 400, { ok: false, error: '日期格式错误' });
+        const memberId = Number(body.memberId);
+        const report = attendance(store, body.date, body.date, nowFn());
+        const keys = [...report.activities.values()]
+          .filter(win => win.roster.has(memberId) && (!body.windowKey || body.windowKey === 'all' || win.key === body.windowKey))
+          .map(win => win.key);
+        if (!keys.length) throw new Error('所选场次没有该成员');
+        store.setLeave(memberId, body.date, keys, body.reason || '');
+        return send(res, 200, { ok: true });
+      }
+      if (req.method === 'POST' && pathname === '/api/admin/leaves/remove') {
+        store.removeLeave(Number(body.memberId), body.date, body.windowKey || 'all');
+        return send(res, 200, { ok: true });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/admin/settings') {
+        saveSettings(store, body, nowFn());
+        if (body.newAdminPass) return send(res, 200, { ok: true }, { 'Set-Cookie': cookie('admin_session', '', 0) });
+        return send(res, 200, { ok: true });
+      }
+
+      if (req.method === 'GET' && pathname === '/api/admin/summary') {
+        const from = url.searchParams.get('from') || todayStr(nowFn());
+        const to = url.searchParams.get('to') || from;
+        const report = attendance(store, from, to, nowFn());
+        return send(res, 200, { ok: true, from, to, ...summarizeAttendance(report) });
+      }
+
+      if (req.method === 'GET' && (pathname === '/api/admin/export.csv' || pathname === '/api/admin/export-summary.csv')) {
+        const date = url.searchParams.get('date');
+        const from = url.searchParams.get('from') || date || todayStr(nowFn());
+        const to = url.searchParams.get('to') || from;
+        const report = attendance(store, from, to, nowFn());
+        let lines, filename;
+        if (pathname.endsWith('export-summary.csv')) {
+          const summary = summarizeAttendance(report);
+          lines = ['\uFEFF姓名,应签次数,正常,迟到,请假,缺签,出勤率'];
+          for (const m of summary.perMember) {
+            const rate = m.total ? `${(((m.normal + m.late) / m.total) * 100).toFixed(1)}%` : '-';
+            lines.push([m.name, m.total, m.normal, m.late, m.leave, m.absent, rate].map(csvEscape).join(','));
+          }
+          filename = `summary-${from}-${to}.csv`;
+        } else {
+          const { checkins: rows, leaves } = report;
+          lines = ['\uFEFF日期,姓名,时段,状态,签到时间,IP,备注/原因'];
+          for (const r of rows) {
+            const st = r.status === 'late' ? '迟到' : '正常';
+            lines.push([r.date, r.name, r.label, st, `${r.date} ${fmtTime(r.ts)}`, r.ip, r.note].map(csvEscape).join(','));
+          }
+          for (const l of leaves) lines.push([l.date, l.name, l.label, '请假', '', '', l.reason].map(csvEscape).join(','));
+          filename = `checkin-${from}-${to}.csv`;
+        }
+        return send(res, 200, lines.join('\r\n'), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` });
+      }
+
+      send(res, 404, { ok: false, error: '接口不存在' });
+    } catch (err) {
+      send(res, 400, { ok: false, error: err.message || '请求失败' });
+    }
+  });
+
+  return {
+    server,
+    store,
+    listen(port = Number(process.env.PORT || 8080), host = process.env.HOST || '0.0.0.0') {
+      return new Promise((resolve) => server.listen(port, host, () => resolve(server.address())));
+    },
+    async close() {
+      await new Promise((resolve) => server.close(resolve));
+      store.close();
+    }
+  };
+}
+module.exports = { createApp, activeWindow, validateWindows, windowPhase };
