@@ -7,8 +7,15 @@ function toMinutes(hm) {
   return h * 60 + m;
 }
 
+function closeMinute(win) {
+  return toMinutes(win.end) + Number(win.grace || 0) + (win.kind ? 0 : 1);
+}
+
 function validateWindows(list) {
   if (!Array.isArray(list) || list.length < 1 || list.length > 12) return '签到时段数量须为 1–12 个';
+  if (list.some(win => win.kind) && (list.length !== 2 || list[0].kind !== 'in' || list[1].kind !== 'out' || list[0].start >= list[1].start)) {
+    return '每日签到签退须按顺序设置两个时段，先签到后签退';
+  }
   const keys = new Set();
   const re = /^([01]\d|2[0-3]):[0-5]\d$/;
   for (const w of list) {
@@ -17,13 +24,13 @@ function validateWindows(list) {
     if (!String(w.label || '').trim() || String(w.label).trim().length > 12) return '时段名称须为 1–12 字';
     if (!re.test(w.start) || !re.test(w.end) || toMinutes(w.start) > toMinutes(w.end)) return `时段「${w.label}」的起止时间无效`;
     const grace = Number(w.grace || 0);
+    if (w.kind && (w.start === w.end || grace !== 0)) return '签到签退时段须有时长且不设宽限';
     if (!Number.isInteger(grace) || grace < 0 || grace > 180) return `时段「${w.label}」的迟到宽限须为 0–180 分钟整数`;
     if (toMinutes(w.end) + grace > 1439) return `时段「${w.label}」加上宽限后不能超过 23:59`;
   }
   const sorted = [...list].sort((a, b) => toMinutes(a.start) - toMinutes(b.start));
   for (let i = 1; i < sorted.length; i++) {
-    const prevClose = toMinutes(sorted[i - 1].end) + Number(sorted[i - 1].grace || 0);
-    if (toMinutes(sorted[i].start) <= prevClose) return `时段「${sorted[i - 1].label}」与「${sorted[i].label}」时间重叠`;
+    if (toMinutes(sorted[i].start) < closeMinute(sorted[i - 1])) return `时段「${sorted[i - 1].label}」与「${sorted[i].label}」时间重叠`;
   }
   return null;
 }
@@ -54,7 +61,9 @@ function saveSettings(store, body, now, adminName) {
   if (body.windows !== undefined) {
     const err = validateWindows(body.windows);
     if (err) throw new Error(err);
-    updates.windows = JSON.stringify(body.windows.map((w) => ({ key: w.key, label: String(w.label).trim(), start: w.start, end: w.end, grace: Number(w.grace || 0) })));
+    updates.windows = JSON.stringify(body.windows.map((w) => ({
+      key: w.key, label: String(w.label).trim(), start: w.start, end: w.end, grace: Number(w.grace || 0), kind: w.kind || undefined
+    })));
   }
   if (body.siteTitle !== undefined) {
     const t = String(body.siteTitle).trim();
@@ -114,4 +123,4 @@ function saveSettings(store, body, now, adminName) {
   });
 }
 
-module.exports = { saveSettings, validateWindows, toMinutes, hm };
+module.exports = { saveSettings, validateWindows, toMinutes, closeMinute, hm };

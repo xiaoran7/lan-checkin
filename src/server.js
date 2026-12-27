@@ -3,11 +3,12 @@ const http = require('node:http');
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { saveSettings, validateWindows, toMinutes, hm: hhmm } = require('./settings');
+const { saveSettings, validateWindows, toMinutes, closeMinute, hm: hhmm } = require('./settings');
 const { openDb } = require('./db');
 const { normalizeIp, ipInCidr, isIpAllowed, todayStr, getLocalNetworks } = require('./net');
 const { issueQrToken, verifyQrToken, issueAccessPass, verifyAccessPass } = require('./token');
 const { fmtTime, checkinStatus, attendance, summarizeAttendance, progress } = require('./stats');
+const { classCalendar, classOverview, classWindow, saveClass } = require('./classes');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.LICENSE': 'text/plain; charset=utf-8' };
@@ -25,12 +26,43 @@ function parseCookies(header) {
 
 function activeWindow(windows, now) {
   const cur = now.getHours() * 60 + now.getMinutes();
-  return windows.find((w) => toMinutes(w.start) <= cur && cur <= toMinutes(w.end) + Number(w.grace || 0)) || null;
+  return windows.find((w) => toMinutes(w.start) <= cur && cur < closeMinute(w)) || null;
 }
 
-function effectiveWindow(settings, now) {
-  const win = settings.temporary?.tempUntil > now.getTime() ? settings.temporary : activeWindow(settings.windows, now);
-  return { window: win, phase: win ? windowPhase(win, now) : null, scope: todayStr(now) + '/' + (win?.key || 'closed') };
+function checkoutGate(settings, records, now) {
+  const arrival = records.find(row => row.window_key === settings.windows[0].key);
+  if (!arrival) return { code: 'NEED_CHECKIN', error: '今天没有签到记录，无法签退' };
+  const earliest = new Date(Date.parse(arrival.ts) + 30 * 60000);
+  if (now < earliest) return { code: 'TOO_EARLY', error: `签到满 30 分钟才能签退，最早 ${earliest.toTimeString().slice(0, 8)}` };
+  return null;
+}
+
+function liveSchedule(store, settings, now) {
+  const date = todayStr(now);
+  const temporary = settings.temporary?.tempUntil > now.getTime() ? settings.temporary : null;
+  const late = settings.windows[0].kind ? classCalendar(store, date)(date).late : new Set();
+  const members = late.size ? store.listActiveMemberOptions() : [];
+  const classSlots = members.some(member => late.has(member.id)) ? settings.windows.map(classWindow) : [];
+  const regular = temporary || activeWindow(settings.windows, now);
+  const evening = activeWindow(classSlots, now);
+  const open = [];
+  if (regular && (temporary || !classSlots.length || members.some(member => !late.has(member.id)))) open.push(regular);
+  if (!temporary && evening) open.push({ ...evening, key: 'class:' + evening.kind });
+  const windowFor = id => temporary || (late.has(id) ? evening : regular);
+  const keys = open.map(win => win.key);
+  const current = open.length === 2 ? {
+    key: keys.join('+'), keys, mixed: true, label: open.map(win => win.label).join(' · '),
+    start: regular.start > evening.start ? regular.start : evening.start,
+    end: regular.end < evening.end ? regular.end : evening.end, grace: 0
+  } : open[0] || null;
+  return {
+    current, windowFor, scope: date + '/' + (current?.key || 'closed'),
+    windowsFor: id => id ? (late.has(id) ? classSlots : settings.windows)
+      : settings.windows.concat(classSlots.map(win => ({ ...win, key: 'class:' + win.kind }))),
+    options: () => (late.size ? members : store.listActiveMemberOptions())
+      .filter(member => windowFor(member.id))
+      .map(member => ({ ...member, kind: windowFor(member.id).kind }))
+  };
 }
 
 function windowPhase(win, now) {
@@ -127,9 +159,9 @@ function createApp(options = {}) {
     try { return new URL(req.headers.origin).host === req.headers.host; } catch { return false; }
   }
 
-  function buildQrInfo(settings, now = nowFn()) {
+  function buildQrInfo(settings, now = nowFn(), live = liveSchedule(store, settings, now)) {
     const publicBase = String(settings.publicBaseUrl || '').replace(/\/+$/, '');
-    const qr = issueQrToken(store, now.getTime(), settings.qrTtlSec, effectiveWindow(settings, now).scope);
+    const qr = issueQrToken(store, now.getTime(), settings.qrTtlSec, live.scope);
     if (publicBase) {
       const url = `${publicBase}/?k=${encodeURIComponent(qr.token)}`;
       return { url, baseUrl: `${publicBase}/`, address: new URL(publicBase).host, port: Number(process.env.PORT || 8080), token: qr.token, expiresAt: qr.expiresAt, remainingSec: qr.remainingSec, ttlSec: settings.qrTtlSec };
@@ -149,20 +181,27 @@ function createApp(options = {}) {
     const now = nowFn();
     if (!settings.openEnabled) return send(res, 403, { ok: false, error: '签到已暂停', code: 'PAUSED' });
     if (settings.requireLanIp && !isIpAllowed(ip, settings.allowedCidrs)) return outsideNetwork(res);
-    const { window: win, scope } = effectiveWindow(settings, now);
+    const live = liveSchedule(store, settings, now);
+    const win = live.windowFor(member.id);
+    const scope = live.scope;
     if (!win) return send(res, 400, { ok: false, error: '当前不在签到时段内', code: 'OUTSIDE_WINDOW' });
     if (settings.mode === 'qr' && !verifyAccessPass(store, cookies.scan_pass, now.getTime(), scope)
       && !verifyQrToken(store, body.qrToken, now.getTime(), settings.qrTtlSec, scope).ok) {
       return send(res, 400, { ok: false, error: '请扫描现场最新二维码', code: 'NEED_QR' });
     }
     const date = todayStr(now);
+    if (win.kind === 'out') {
+      const gate = checkoutGate(settings, store.getMemberCheckinsForDate(member.id, date), now);
+      if (gate) return send(res, 409, { ok: false, ...gate });
+    }
     const token = bind ? randomBytes(24).toString('hex') : cookies.device_token;
     const inserted = store.recordCheckin(member.id, token, date, win.key, ip, body.note);
     if (inserted === null) return send(res, 409, { ok: false, code: 'MEMBER_BOUND', error: '此账号已绑定其他浏览器，请联系管理员解绑' });
     const myCheckins = store.getMemberCheckinsForDate(member.id, date);
     const first = myCheckins.find(entry => entry.window_key === win.key);
-    const status = checkinStatus(first.ts, { end: first.deadline || win.end });
-    const message = inserted ? win.label + ' · ' + (status === 'late' ? '迟到签到成功' : '签到成功') : '本场已签到，保留首次记录';
+    const status = checkinStatus(first.ts, win.eveningClass ? win : { end: first.deadline || win.end });
+    const action = win.kind === 'out' ? '签退' : '签到';
+    const message = inserted ? (status === 'late' ? '迟到' : '') + action + '成功' : `本场已${action}，保留首次记录`;
     const headers = bind ? { 'Set-Cookie': cookie('device_token', token, 180 * 24 * 3600) } : {};
     return send(res, 200, { ok: true, message, status, window: win, myCheckins }, headers);
   }
@@ -202,11 +241,11 @@ function createApp(options = {}) {
       if (req.method === 'GET' && pathname === '/api/status') {
         noteClientIp(ip);
         const now = nowFn();
-        const windows = settings.windows.slice();
-        const eff = effectiveWindow(settings, now);
-        const currentWindow = eff.window;
+        const eff = liveSchedule(store, settings, now);
+        const windows = eff.windowsFor(member?.id).slice();
+        const currentWindow = member ? eff.windowFor(member.id) : eff.current;
         const closesAt = currentWindow && (currentWindow.tempUntil ||
-          new Date(todayStr(now) + 'T' + currentWindow.end + ':00').getTime() + (currentWindow.grace + 1) * 60000);
+          new Date(todayStr(now) + 'T00:00:00').getTime() + closeMinute(currentWindow) * 60000);
         const nowMs = now.getTime();
         const kToken = url.searchParams.get('k');
         const eligible = networkOk && settings.openEnabled && currentWindow;
@@ -222,12 +261,13 @@ function createApp(options = {}) {
           headers['Set-Cookie'] = cookie('scan_pass', pass.token, settings.passTtlSec);
         }
         let autoSigned = null;
-        if (settings.mode === 'auto' && member && eligible) {
+        if (settings.mode === 'auto' && member && eligible && currentWindow.kind !== 'out') {
           const already = store.getMemberCheckinsForDate(member.id, todayStr(now)).some(entry => entry.window_key === currentWindow.key);
           if (!already) store.recordCheckin(member.id, cookies.device_token, todayStr(now), currentWindow.key, ip);
           autoSigned = { name: member.name, window: currentWindow.label, already };
         }
         const myCheckins = member ? store.getMemberCheckinsForDate(member.id, todayStr(now)) : [];
+        const gate = member && currentWindow?.kind === 'out' ? checkoutGate(settings, myCheckins, now) : null;
         if (member) {
           for (const activity of store.dayActivities(todayStr(now))) {
             if (activity.key !== currentWindow?.key && !windows.some(win => win.key === activity.key) &&
@@ -241,11 +281,11 @@ function createApp(options = {}) {
           qrTtlSec: settings.qrTtlSec,
           serverTime: `${todayStr(now)} ${hhmm(now)}`, nowMs: now.getTime(), date: todayStr(now),
           windows: currentWindow?.tempUntil ? [currentWindow, ...windows] : windows,
-          currentWindow, currentPhase: eff.phase, closesAt,
-          member, autoSigned,
+          currentWindow, currentPhase: currentWindow ? windowPhase(currentWindow, now) : null, closesAt,
+          member, autoSigned, needsCheckin: gate?.code === 'NEED_CHECKIN', checkoutBlock: gate?.error,
           targetWifiSsid: settings.targetWifiSsid,
           passExpiresAt, qrFromPass: Boolean(passValid && !qrResult.ok), qrValid: granted, qrError: granted ? null : qrResult.reason,
-          memberOptions: granted && !member ? store.listActiveMemberOptions() : [],
+          memberOptions: granted && !member ? eff.options() : [],
           requirePersonalPass: settings.requirePersonalPass,
           myCheckins, leaveWindows
         }, headers);
@@ -259,7 +299,11 @@ function createApp(options = {}) {
       }
 
       if (req.method === 'GET' && pathname === '/api/qr-info') {
-        return send(res, 200, { ok: true, targetWifiSsid: settings.targetWifiSsid, siteTitle: settings.siteTitle, mode: settings.mode, available: Boolean(settings.openEnabled && effectiveWindow(settings, nowFn()).window), ...buildQrInfo(settings) });
+        const now = nowFn();
+        const schedule = liveSchedule(store, settings, now);
+        const currentWindow = schedule.current;
+        return send(res, 200, { ok: true, targetWifiSsid: settings.targetWifiSsid, siteTitle: settings.siteTitle, mode: settings.mode,
+          available: Boolean(settings.openEnabled && currentWindow), currentWindow, ...buildQrInfo(settings, now, schedule) });
       }
 
       if (req.method === 'POST' && pathname === '/api/admin/qr/refresh') {
@@ -304,15 +348,16 @@ function createApp(options = {}) {
         const today = todayStr(now);
         const board = pathname === '/api/board';
         const date = board ? today : url.searchParams.get('date') || today;
-        const currentWindow = effectiveWindow(settings, now).window;
+        const schedule = liveSchedule(store, settings, now);
+        const currentWindow = schedule.current;
         const report = attendance(store, date, date, now);
         const windows = report.windows.map(({ roster, ...win }) => win).sort((first, second) => first.start.localeCompare(second.start));
         const selected = !board && windows.find(win => win.key === url.searchParams.get('window'));
         const focus = selected || (date === today && currentWindow) || (!board && windows.at(-1)) || null;
-        const { stats, signedNames } = progress(report, focus?.key);
+        const { stats, signedNames } = progress(report, focus?.keys || focus?.key);
         const live = {
           ok: true, date, siteTitle: settings.siteTitle, currentWindow, stats,
-          qr: buildQrInfo(settings, now), serverNow: today + ' ' + hhmm(now)
+          qr: buildQrInfo(settings, now, schedule), serverNow: today + ' ' + hhmm(now)
         };
         if (board) {
           const { mode, openEnabled, targetWifiSsid } = settings;
@@ -322,9 +367,19 @@ function createApp(options = {}) {
         }
         return send(res, 200, {
           ...live, adminName, settings, windows, focus, members: report.members, checkins: report.checkins, leaves: report.leaves,
-          leaveOptions: [...report.activities.values()].map(({ key, label, start }) => ({ key, label, start })),
+          leaveOptions: report.slots.map(({ key, originalKey, label, start, roster }) => ({ key: originalKey || key, label, start, ids: [...roster] })),
           recentClientIps: listRecentIps()
         });
+      }
+
+      if (pathname === '/api/admin/classes' && ['GET', 'POST'].includes(req.method)) {
+        const now = nowFn();
+        const date = url.searchParams.get('date') ?? todayStr(now);
+        if (req.method === 'POST') {
+          saveClass(store, body, now);
+          return send(res, 200, { ok: true });
+        }
+        return send(res, 200, { ok: true, ...classOverview(store, date, now) });
       }
 
       if (req.method === 'POST' && pathname === '/api/admin/members/import') {
@@ -381,14 +436,14 @@ function createApp(options = {}) {
         if (!summary.cells.length) throw new Error('该区间没有已开始的应考勤场次，暂无可导出的记录');
         let lines, filename;
         if (pathname.endsWith('export-summary.csv')) {
-          lines = ['\uFEFF姓名,应签次数,正常,迟到,请假,缺签,待签,出勤率'];
+          lines = ['\uFEFF姓名,应签次数,正常,迟到,请假,缺签,待签,出勤率,晚课排班人次'];
           for (const m of summary.perMember) {
-            lines.push([m.name, m.total, m.normal, m.late, m.leave, m.absent, m.pending, m.rate].map(csvEscape).join(','));
+            lines.push([m.name, m.total, m.normal, m.late, m.leave, m.absent, m.pending, m.rate, m.classCount || 0].map(csvEscape).join(','));
           }
           filename = `summary-${from}-${to}.csv`;
         } else {
           const labels = { normal: '正常', late: '迟到', leave: '请假', absent: '缺签', pending: '待签' };
-          lines = ['\uFEFF日期,姓名,时段,状态,签到时间,IP,备注/原因,设备码,场次开始'];
+          lines = ['\uFEFF日期,姓名,时段,状态,打卡时间,IP,备注/原因,设备码,场次开始'];
           for (const row of summary.cells) {
             lines.push([row.date, row.name, row.label, labels[row.status], row.ts ? `${row.date} ${fmtTime(row.ts)}` : '',
               row.ip, row.note ?? row.reason, row.device_code, row.start].map(csvEscape).join(','));

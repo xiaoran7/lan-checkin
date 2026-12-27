@@ -21,7 +21,7 @@ async function refreshBoard() {
   const active = Boolean(d.settings.openEnabled && d.currentWindow);
   const dynamic = d.settings.mode === 'qr';
   document.getElementById('codeNotice').hidden = active;
-  document.getElementById('noticeText').textContent = d.settings.openEnabled ? '请等待签到开放' : '签到已暂停';
+  document.getElementById('noticeText').textContent = d.settings.openEnabled ? '请等待开放' : '已暂停';
   document.getElementById('codeBox').classList.toggle('hidden', !active);
   document.getElementById('timerBlock').classList.toggle('hidden', !active || !dynamic);
   const activity = d.date + '/' + d.currentWindow?.key;
@@ -35,7 +35,10 @@ async function refreshBoard() {
   document.getElementById('serverNow').textContent = d.serverNow.slice(11);
   const pct = d.stats.expectedCount ? Math.round((d.stats.signedCount / d.stats.expectedCount) * 100) : 0;
   document.getElementById('progressInner').style.width = `${pct}%`;
-  document.getElementById('boardModeLabel').textContent = d.settings.mode === 'qr' ? '动态扫码签到' : '联网自动签到';
+  const action = d.currentWindow?.mixed ? '打卡' : d.currentWindow?.kind === 'out' ? '签退' : '签到';
+  const method = dynamic ? '动态扫码' + action : action === '签到' ? '联网自动签到' : '联网确认' + action;
+  document.querySelectorAll('[data-action]').forEach(label => { label.textContent = action; });
+  document.getElementById('boardModeLabel').textContent = method;
   const status = document.getElementById('boardStatus');
   status.textContent = !d.settings.openEnabled ? '已暂停' : active ? '开放中' : '未开放';
   status.classList.toggle('open', active);
@@ -44,7 +47,7 @@ async function refreshBoard() {
   document.getElementById('boardTime').textContent = current
     ? current.start + ' – ' + current.end + (current.grace ? '  ·  宽限 ' + current.grace + ' 分钟' : '') : '';
   document.getElementById('wifiLabel').textContent = d.settings.targetWifiSsid
-    ? '请先连接 ' + d.settings.targetWifiSsid : dynamic ? '扫码签到' : '联网自动签到';
+    ? '请先连接 ' + d.settings.targetWifiSsid : method;
 
   const showUrl = d.settings.mode === 'qr' ? d.qr.url : d.qr.baseUrl;
   if (!active) currentUrl = '';
@@ -77,7 +80,7 @@ async function refreshBoard() {
   document.getElementById('signedCountLabel').textContent = '（' + d.signedNames.length + '）';
   if (lastKnownSigned !== null && d.stats.signedCount > lastKnownSigned) {
     const diff = d.stats.signedCount - lastKnownSigned;
-    popToast(`新签到 +${diff}，当前已签 ${d.stats.signedCount} 人`);
+    popToast(`新${action} +${diff}，当前已${action} ${d.stats.signedCount} 人`);
   }
   lastKnownSigned = d.stats.signedCount;
 }

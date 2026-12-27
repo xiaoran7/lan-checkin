@@ -19,7 +19,7 @@ function updateTimer() {
   timer.closest('.dial').style.setProperty('--remaining', Math.min(100, left / countdownDuration * 100) + '%');
   timer.textContent = parts.map(value => String(value).padStart(2, '0')).join(':');
   if (!left) {
-    document.getElementById('heroSub').textContent = '时间已到，正在更新签到状态';
+    document.getElementById('heroSub').textContent = '时间已到，正在更新状态';
     document.getElementById('checkinBtn').disabled = true;
     document.getElementById('bindBtn').disabled = true;
   }
@@ -52,7 +52,7 @@ async function api(path, options = {}) {
 }
 
 function canSignNow(d) {
-  return d.openEnabled && d.networkOk && d.currentWindow && (d.mode === 'auto' || d.qrValid);
+  return d.openEnabled && d.networkOk && d.currentWindow && !d.checkoutBlock && (d.mode === 'auto' || d.qrValid);
 }
 
 function renderMemberGrid() {
@@ -88,12 +88,16 @@ function render() {
 
   document.getElementById('myIp').textContent = d.ip || '-';
   document.getElementById('serverTime').textContent = d.serverTime.slice(11);
-  document.getElementById('modeLabel').textContent = d.mode === 'qr' ? '动态扫码签到' : '联网自动签到';
+  const selected = d.memberOptions.find(person => String(person.id) === selectedMemberId);
+  const checkout = (selected?.kind || d.currentWindow?.kind) === 'out';
+  const action = checkout ? '签退' : d.currentWindow?.mixed && !selected ? '打卡' : '签到';
+  document.getElementById('modeLabel').textContent = d.mode === 'qr' ? '动态扫码' + action : checkout ? '手动签退' : '联网自动签到';
+  document.getElementById('cameraTitle').textContent = `对准现场${action}码`;
 
   const targetSsidText = d.targetWifiSsid ? `「${d.targetWifiSsid}」` : '目标 Wi-Fi';
   document.getElementById('targetSsidText').textContent = targetSsidText;
   document.getElementById('networkNext').textContent = d.mode === 'qr'
-    ? '网络验证通过后，请扫描现场最新二维码。' : '本页会自动检测网络，已绑定的设备将在开放时段自动签到。';
+    ? '网络验证通过后，请扫描现场最新二维码。' : checkout ? '网络验证通过后，请手动确认签退。' : '本页会自动检测网络，已绑定的设备将在开放时段自动签到。';
 
   // Hero state
   const hero = document.getElementById('stateBox');
@@ -103,7 +107,7 @@ function render() {
   const timer = document.getElementById('deadline');
   const myCur = d.currentWindow && d.myCheckins.find(entry => entry.window_key === d.currentWindow.key);
   const ready = canSignNow(d) && !myCur;
-  scanner.show(Boolean(d.networkOk && d.openEnabled && d.currentWindow && d.mode === 'qr' && !ready && !myCur));
+  scanner.show(Boolean(d.networkOk && d.openEnabled && d.currentWindow && d.mode === 'qr' && !d.checkoutBlock && !ready && !myCur));
   document.getElementById('networkGuide').classList.toggle('hidden', d.networkOk || Boolean(myCur));
   let state = 'waiting';
   let iconName = 'clock';
@@ -112,7 +116,7 @@ function render() {
   if (myCur) {
     state = 'success';
     iconName = 'check';
-    title = '签到成功';
+    title = action + '成功';
     sub = d.currentWindow.label + ' · ' + UI.formatTime(myCur.ts);
   } else if (!d.networkOk) {
     iconName = 'wifi';
@@ -120,25 +124,28 @@ function render() {
     sub = '请连接' + targetSsidText;
   } else if (!d.openEnabled) {
     iconName = 'pause';
-    title = '签到暂停';
-    sub = '请等待管理员恢复签到';
+    title = action + '暂停';
+    sub = '请等待管理员恢复开放';
   } else if (!d.currentWindow) {
-    const next = d.windows.map(win => win.start).filter(start => start > d.serverTime.slice(11)).sort()[0];
+    const next = d.windows.filter(win => win.start > d.serverTime.slice(11)).sort((first, second) => first.start.localeCompare(second.start))[0];
     title = '暂未开放';
-    sub = next ? '下次签到时间 ' + next : '今日暂无后续时段';
+    sub = next ? `${next.start} 开始${next.kind ? next.label : '签到'}` : '今日暂无后续时段';
+  } else if (d.checkoutBlock) {
+    title = d.needsCheckin ? '无法签退' : '暂不能签退';
+    sub = d.checkoutBlock;
   } else if (!ready) {
     iconName = 'qr';
-    title = '请扫描现场码';
+    title = checkout ? '请扫描签退码' : d.currentWindow.eveningClass ? '请扫码晚课签到' : '请扫描现场码';
     sub = scanError || '扫描大屏或海报上的最新二维码';
   } else {
     state = d.currentPhase === 'late' ? 'late' : 'ready';
-    title = d.currentWindow.label;
+    title = d.currentWindow.mixed && selected ? action : d.currentWindow.label;
     const passFirst = d.mode === 'qr' && d.passExpiresAt && d.passExpiresAt <= d.closesAt;
     const expiresAt = passFirst ? d.passExpiresAt : d.closesAt;
     const nextCutoff = d.receivedAt + expiresAt - d.nowMs;
     if (timer.hidden || Math.abs(nextCutoff - cutoff) > 1000) countdownDuration = Math.max(1, (expiresAt - d.nowMs) / 1000);
     cutoff = nextCutoff;
-    sub = (state === 'late' ? '迟到宽限中 · ' : '') + (passFirst ? '扫码资格剩余时间' : '距离签到截止');
+    sub = (state === 'late' ? '迟到宽限中 · ' : '') + (passFirst ? '扫码资格剩余时间' : `距离${action}截止`);
   }
   hero.className = 'm-hero ' + state;
   timer.hidden = !ready;
@@ -155,8 +162,8 @@ function render() {
   strip.innerHTML = (d.windows || []).map((w) => {
     const rec = d.myCheckins.find((c) => c.window_key === w.key);
     const onLeave = (d.leaveWindows || []).includes(w.key);
-    const active = d.openEnabled && d.currentWindow?.key === w.key;
-    const status = rec ? '已签 ' + UI.formatTime(rec.ts).slice(0, 5) : onLeave ? '请假' : active ? '进行中' : '';
+    const active = d.openEnabled && (d.currentWindow?.key === w.key || d.currentWindow?.keys?.includes(w.key));
+    const status = rec ? '已完成 ' + UI.formatTime(rec.ts).slice(0, 5) : onLeave ? '请假' : active ? '进行中' : '';
     const kind = rec ? 'ok' : onLeave ? 'info' : 'muted';
     return `<div class="win-chip${active ? ' active' : ''}"><strong>${UI.escapeHtml(w.label)}</strong><span>${w.start} – ${w.end}</span>${status ? '<span class="badge ' + kind + '">' + status + '</span>' : ''}</div>`;
   }).join('');
@@ -164,6 +171,7 @@ function render() {
   document.getElementById('loginCard').classList.toggle('hidden', Boolean(d.member) || !canSignNow(d));
   document.getElementById('signCard').classList.toggle('hidden', !d.member);
 
+  const buttonText = submitting ? `正在${action}…` : `确认${action}`;
   if (d.member) {
     document.getElementById('currentName').textContent = d.member.name;
     document.getElementById('deviceCode').textContent = d.member.device_code;
@@ -171,12 +179,12 @@ function render() {
     document.getElementById('noteInput').closest('label').classList.toggle('hidden', !canSignNow(d) || Boolean(myCur));
     btn.classList.toggle('hidden', !ready);
     btn.disabled = submitting || !canSignNow(d) || Boolean(myCur);
-    btn.textContent = submitting ? '正在签到…' : '确认签到';
+    btn.textContent = buttonText;
   }
 
   const bindBtn = document.getElementById('bindBtn');
   bindBtn.disabled = submitting || !canSignNow(d);
-  bindBtn.textContent = submitting ? '正在签到…' : '确认签到';
+  bindBtn.textContent = buttonText;
   updateTimer();
 }
 
@@ -221,6 +229,7 @@ document.addEventListener('DOMContentLoaded', () => {
       item.setAttribute('aria-checked', String(item === btn));
     });
     updatePassVisibility();
+    render();
   });
   document.getElementById('togglePassBtn').addEventListener('click', () => {
     const inp = document.getElementById('passInput');

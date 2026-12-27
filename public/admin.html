@@ -38,6 +38,7 @@
       <nav class="tabs" role="tablist" aria-label="后台功能" aria-orientation="vertical">
         <button type="button" role="tab" id="tabbtn-live" class="side-tab active" aria-selected="true" aria-controls="tab-live" data-tab="live" data-icon="grid"><span>总览</span></button>
         <button type="button" role="tab" id="tabbtn-windows" class="side-tab" aria-selected="false" aria-controls="tab-windows" data-tab="windows" data-icon="calendar" tabindex="-1"><span>时间与规则</span></button>
+        <button type="button" role="tab" id="tabbtn-classes" class="side-tab" aria-selected="false" aria-controls="tab-classes" data-tab="classes" data-icon="clock" tabindex="-1"><span>晚课排班</span></button>
         <button type="button" role="tab" id="tabbtn-members" class="side-tab" aria-selected="false" aria-controls="tab-members" data-tab="members" data-icon="users" tabindex="-1"><span>成员与请假</span></button>
         <button type="button" role="tab" id="tabbtn-summary" class="side-tab" aria-selected="false" aria-controls="tab-summary" data-tab="summary" data-icon="chart" tabindex="-1"><span>出勤统计</span></button>
         <button type="button" role="tab" id="tabbtn-network" class="side-tab" aria-selected="false" aria-controls="tab-network" data-tab="network" data-icon="shield" tabindex="-1"><span>网段与安全</span></button>
@@ -100,7 +101,7 @@
                 <section class="card attendance-detail">
                   <h2>未签名单</h2>
                   <div id="unsignedSideBox"></div>
-                  <h2>最近签到</h2>
+                  <h2>最近打卡</h2>
                   <div id="recentFeedBox"></div>
                 </section>
               </div>
@@ -137,12 +138,35 @@
               <div class="form-card">
                 <div class="win-editor-block">
                   <div class="field-help">签到时段与迟到宽限 <span id="graceHelpSlot"></span></div>
+                  <label class="switch-line"><input type="checkbox" id="pairedInput" />每日一次签到、一次签退（无宽限）</label>
                   <div id="windowsEditor"></div>
                   <button type="button" id="addWinBtn" class="small">+ 增加时段</button>
                 </div>
               </div>
             </div>
             <div class="panel-footer"><button type="button" id="saveRulesBtn" class="primary">保存时间与规则</button></div>
+          </section>
+
+          <section id="tab-classes" role="tabpanel" aria-labelledby="tabbtn-classes" class="tab-panel hidden">
+            <div class="panel-scroll">
+              <div class="card-head">
+                <h2 class="section-title" style="margin:0">晚课排班</h2>
+                <span class="badge info" id="classCount" aria-live="polite"></span>
+              </div>
+              <section class="form-card">
+                <div class="class-times">
+                  <strong>晚课班</strong><span>签到 20:40–21:15</span><span>签退 21:30–22:00</span>
+                  <span class="muted">签到满 30 分钟才能签退</span>
+                </div>
+                <p id="classNotice" class="banner warn" hidden>请先在「时间与规则」启用每日一次签到、一次签退。</p>
+                <div class="class-filters">
+                  <label>排班日期<input type="date" id="classDate"></label>
+                  <label>班次<select id="classFilter"><option value="all">全部成员</option><option value="late">晚课班</option><option value="changed">临时调课</option></select></label>
+                  <label>成员<input type="search" id="classSearch" placeholder="搜索姓名"></label>
+                </div>
+                <div id="classList"></div>
+              </section>
+            </div>
           </section>
 
           <section id="tab-members" role="tabpanel" aria-labelledby="tabbtn-members" class="tab-panel hidden">
@@ -263,6 +287,7 @@
     <nav class="mobile-bottom-nav" aria-label="后台导航">
     <button type="button" data-mtab="live" class="active" data-icon="grid">总览</button>
     <button type="button" data-mtab="windows" data-icon="calendar">规则</button>
+    <button type="button" data-mtab="classes" data-icon="clock">排班</button>
     <button type="button" data-mtab="members" data-icon="users">请假</button>
     <button type="button" data-mtab="summary" data-icon="chart">统计</button>
     <button type="button" data-mtab="network" data-icon="shield">网络</button>
@@ -272,5 +297,6 @@
   <script src="/assets/ui.js"></script>
   <script src="/assets/admin.js" defer></script>
   <script src="/assets/reports.js" defer></script>
+  <script src="/assets/classes.js" defer></script>
 </body>
 </html>

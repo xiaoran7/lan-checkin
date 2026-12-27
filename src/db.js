@@ -1,7 +1,7 @@
 'use strict';
 const { DatabaseSync } = require('node:sqlite');
 const crypto = require('node:crypto');
-const { toMinutes, hm } = require('./settings');
+const { toMinutes, closeMinute, hm } = require('./settings');
 const { todayStr, defaultAllowedCidrs } = require('./net');
 
 function hashSecret(plain, salt = crypto.randomBytes(16).toString('hex')) {
@@ -32,6 +32,18 @@ function openDb(filePath, nowFn = () => new Date()) {
       pass_hash TEXT NOT NULL,
       active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS class_rules (
+      member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+      effective TEXT NOT NULL,
+      config TEXT NOT NULL,
+      PRIMARY KEY(member_id, effective)
+    );
+    CREATE TABLE IF NOT EXISTS class_changes (
+      date TEXT NOT NULL,
+      member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+      late INTEGER NOT NULL,
+      PRIMARY KEY(date, member_id)
     );
     CREATE TABLE IF NOT EXISTS device_tokens (
       token_hash TEXT PRIMARY KEY,
@@ -138,7 +150,7 @@ function openDb(filePath, nowFn = () => new Date()) {
     if (previous && date === todayStr(nowFn())) {
       const current = toMinutes(hm(nowFn()));
       for (const win of JSON.parse(previous.windows)) {
-        if (toMinutes(win.end) + win.grace < current) {
+        if (current >= closeMinute(win)) {
           freezeActivity(date, win, previous.roster);
         }
       }

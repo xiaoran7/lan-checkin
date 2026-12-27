@@ -133,7 +133,7 @@ async function setupServer() {
     const setCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
     if (setCookies.length) {
       const merged = {};
-      for (const part of `${jars[who] || ''},${setCookies.map((c) => c.split(';')[0]).join(',')}`.split(',')) {
+      for (const part of [...(jars[who] || '').split(';'), ...setCookies.map(cookie => cookie.split(';')[0])]) {
         const eq = part.trim().indexOf('=');
         if (eq > 0) merged[part.trim().slice(0, eq)] = part.trim().slice(eq + 1);
       }
@@ -149,6 +149,186 @@ async function setupServer() {
     close: async () => { await app.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   };
 }
+
+test('每日一进一出：准点关闭、分场扫码、先签到后签退、重复保留首次、次日重置', async context => {
+  const client = await setupServer();
+  context.after(client.close);
+  client.setClock('2026-12-25T18:30:00');
+  const admin = (route, body) => client.call('admin', body ? 'POST' : 'GET', '/api/admin/' + route, body);
+  await admin('login', { name: 'admin', password: 'admin-secret' });
+  const windows = [
+    { key: 'evening_in', kind: 'in', label: '签到', start: '19:00', end: '20:00', grace: 0 },
+    { key: 'evening_out', kind: 'out', label: '签退', start: '21:00', end: '22:00', grace: 0 }
+  ];
+  assert.equal((await admin('settings', { windows: windows.slice(1) })).status, 400);
+  assert.equal((await admin('settings', { windows: [...windows].reverse() })).status, 400);
+  assert.equal((await admin('settings', { windows, mode: 'qr' })).status, 200);
+  await admin('members/import', { text: '甲\n乙' });
+  const status = async (query = '') => (await client.call('phone', 'GET', '/api/status' + query)).data;
+  const submit = (qrToken, note) => client.call('phone', 'POST', '/api/checkin', { qrToken, note });
+  const qr = async () => (await client.call('admin', 'GET', '/api/qr-info')).data.token;
+  client.setClock('2026-12-25T18:59:59');
+  assert.equal((await status()).currentWindow, null);
+  client.setClock('2026-12-25T19:00:00');
+  assert.equal((await status()).closesAt, Date.parse('2026-12-25T20:00:00'));
+  const first = await qr();
+  assert.equal((await status('?k=' + encodeURIComponent(first))).qrValid, true);
+  const arrival = await client.call('phone', 'POST', '/api/login', { memberId: 1, doCheckin: true });
+  assert.equal(arrival.data.message, '签到成功');
+  client.setClock('2026-12-25T19:59:59');
+  assert.equal((await submit(await qr())).data.myCheckins[0].ts, arrival.data.myCheckins[0].ts);
+  for (const time of ['20:00:00', '20:59:59']) {
+    client.setClock('2026-12-25T' + time);
+    assert.equal((await submit(first)).data.code, 'OUTSIDE_WINDOW');
+    assert.equal((await status()).currentWindow, null);
+  }
+  client.setClock('2026-12-25T21:00:00');
+  assert.equal((await submit(first)).data.code, 'NEED_QR');
+  const exit = await qr();
+  const refused = await client.call('other', 'POST', '/api/login', { memberId: 2, doCheckin: true, qrToken: exit });
+  assert.equal(refused.data.code, 'NEED_CHECKIN');
+  assert.equal(client.app.store.listMembers()[1].device_code, null);
+  assert.equal((await submit(exit, '第一次')).data.message, '签退成功');
+  client.setClock('2026-12-25T21:59:59');
+  assert.equal((await submit(await qr(), '第二次')).data.myCheckins.length, 2);
+  client.setClock('2026-12-25T22:00:00');
+  assert.equal((await submit(exit)).data.code, 'OUTSIDE_WINDOW');
+  const report = (await admin('export.csv?date=2026-12-25')).data;
+  assert.match(report, /甲,签退,正常,2026-12-25 21:00:00,.*第一次/);
+  assert.match(report, /乙,签退,缺签/);
+  await admin('settings', { mode: 'auto' });
+  client.setClock('2026-12-26T21:00:00');
+  assert.equal((await status()).needsCheckin, true);
+  assert.equal((await submit()).data.code, 'NEED_CHECKIN');
+  client.setClock('2026-12-27T19:00:00');
+  assert.equal((await status()).myCheckins.length, 1);
+  client.setClock('2026-12-27T21:00:00');
+  assert.equal((await status()).myCheckins.length, 1);
+  assert.equal((await submit()).data.myCheckins.length, 2);
+});
+
+async function classFixture(context) {
+  const client = await setupServer();
+  context.after(client.close);
+  client.setClock('2026-12-25T18:30:00');
+  const admin = (route, body) => client.call('admin', body ? 'POST' : 'GET', '/api/admin/' + route, body);
+  const login = () => admin('login', { name: 'admin', password: 'admin-secret' });
+  await login();
+  await admin('settings', { mode: 'qr', windows: [
+    { key: 'arrival', kind: 'in', label: '签到', start: '19:00', end: '20:00', grace: 0 },
+    { key: 'departure', kind: 'out', label: '签退', start: '21:00', end: '22:00', grace: 0 }
+  ] });
+  await admin('members/import', { text: '甲\n乙' });
+  const rule = { memberId: 2, weekOne: '2026-12-21', until: '2027-01-15',
+    days: ['even', 'none', 'none', 'none', 'odd', 'all', 'none'] };
+  assert.equal((await admin('classes', rule)).status, 200);
+  return { client, admin, login, rule };
+}
+
+test('教学周跨年、当天加课取消与恢复、请假随班、历史不被周课表覆盖', async context => {
+  const { client, admin, login, rule } = await classFixture(context);
+  const date = '2026-12-25';
+  const onClass = async day => (await admin('classes?date=' + day)).data.members[1].late;
+  const change = late => admin('classes', { memberId: 2, date, late });
+  assert.equal((await client.call('anon', 'GET', '/api/admin/classes')).status, 401);
+  assert.equal((await client.call('anon', 'POST', '/api/admin/classes', rule)).status, 401);
+  assert.equal((await admin('classes', { ...rule, weekOne: '2026-12-22' })).status, 400);
+  assert.equal((await admin('classes', { ...rule, memberId: 999 })).status, 400);
+  assert.equal((await admin('classes', { date: '2026-12-24', memberId: 2, late: true })).status, 400);
+  for (const [day, expected] of Object.entries({
+    '2026-12-25': true, '2026-12-26': true, '2026-12-28': true, '2027-01-01': false,
+    '2027-01-04': false, '2027-01-08': true, '2027-01-16': false
+  })) assert.equal(await onClass(day), expected, day);
+  await change(false);
+  assert.equal(await onClass(date), false);
+  await admin('leaves', { memberId: 2, date, windowKey: 'all', reason: '外出' });
+  await change(null);
+  assert.equal(await onClass(date), true);
+  await admin('classes', { memberId: 1, date, late: true });
+  assert.equal((await admin('classes')).data.members[0].late, true);
+  await admin('classes', { memberId: 1, date, late: null });
+  client.setClock(date + 'T20:20:00');
+  assert.equal((await admin('summary')).data.overall.absent, 1);
+  assert.equal((await admin('summary')).data.overall.leave, 0);
+  client.setClock('2026-12-26T10:00:00');
+  await login();
+  await admin('classes', { ...rule, days: Array(7).fill('none') });
+  assert.equal(await onClass('2026-12-26'), false);
+  const history = (await admin('summary?date=' + date)).data;
+  assert.equal(history.overall.leave, 2);
+  assert.deepEqual(history.cells.filter(cell => cell.member_id === 2).map(cell => cell.label), ['晚课签到', '晚课签退']);
+  assert.equal(history.perMember[1].total, 0);
+});
+
+test('同码分流、晚课边界、满30分钟签退、打卡锁班及按班次统计导出', async context => {
+  const { client, admin } = await classFixture(context);
+  const time = value => client.setClock('2026-12-25T' + value);
+  const qr = async () => (await client.call('admin', 'GET', '/api/qr-info')).data.token;
+  const scan = (who, token) => client.call(who, 'GET', '/api/status?k=' + token);
+  const submit = async who => client.call(who, 'POST', '/api/checkin', { qrToken: await qr() });
+  const bind = (who, memberId, qrToken) => client.call(who, 'POST', '/api/login', { memberId, qrToken, doCheckin: true });
+  time('19:00:00');
+  const first = await qr();
+  assert.equal((await bind('late', 2, first)).data.code, 'OUTSIDE_WINDOW');
+  assert.equal((await bind('regular', 1, first)).status, 200);
+  time('20:39:59');
+  assert.equal((await client.call('admin', 'GET', '/api/qr-info')).data.available, false);
+  time('20:40:00');
+  assert.deepEqual((await scan('late', await qr())).data.memberOptions.map(person => person.id), [2]);
+  assert.equal((await submit('regular')).data.code, 'OUTSIDE_WINDOW');
+  time('21:10:05');
+  const shared = await qr();
+  const entrance = (await scan('late', shared)).data;
+  assert.equal(entrance.currentWindow.mixed, true);
+  assert.deepEqual(entrance.memberOptions.map(person => person.kind), ['out', 'in']);
+  assert.equal((await bind('late', 2)).data.status, 'normal');
+  assert.equal((await client.call('regular', 'POST', '/api/checkin', { qrToken: shared })).data.message, '签退成功');
+  assert.equal((await admin('classes', { memberId: 2, date: '2026-12-25', late: false })).status, 400);
+  const board = (await client.call('admin', 'GET', '/api/board')).data;
+  assert.equal(board.stats.expectedCount, 2);
+  assert.equal(board.stats.signedCount, 2);
+  time('21:15:00');
+  assert.equal((await submit('late')).data.code, 'OUTSIDE_WINDOW');
+  time('21:30:00');
+  assert.equal((await client.call('late', 'POST', '/api/checkin')).data.code, 'NEED_QR');
+  assert.match((await scan('late', await qr())).data.checkoutBlock, /21:40:05/);
+  time('21:40:04');
+  assert.equal((await submit('late')).data.code, 'TOO_EARLY');
+  time('21:40:05');
+  assert.equal((await submit('late')).data.message, '签退成功');
+  assert.equal((await submit('late')).data.myCheckins.length, 2);
+  time('22:00:00');
+  assert.equal((await submit('late')).data.code, 'OUTSIDE_WINDOW');
+  const summary = (await admin('summary')).data;
+  assert.equal(summary.overall.normal, 4);
+  assert.equal(summary.overall.total, 4);
+  assert.equal(summary.perMember[1].classCount, 2);
+  assert.equal(summary.overall.rate, '100.0%');
+  assert.match((await admin('export-summary.csv')).data, /乙,2,2,0,0,0,0,100\.0%,2/);
+  const csv = (await admin('export.csv?window=class%3Ain')).data;
+  assert.match(csv, /乙,晚课签到,正常,2026-12-25 21:10:05/);
+  assert.equal(csv.split('\r\n').length, 2);
+});
+
+test('全员晚课时只开放晚课时段，联网自动签到仍须手动签退', async context => {
+  const { client, admin } = await classFixture(context);
+  await admin('classes', { memberId: 1, date: '2026-12-25', late: true });
+  await admin('settings', { mode: 'auto' });
+  const status = async () => (await client.call('phone', 'GET', '/api/status')).data;
+  client.setClock('2026-12-25T19:05:00');
+  assert.equal((await status()).currentWindow, null);
+  assert.equal((await client.call('admin', 'GET', '/api/qr-info')).data.available, false);
+  client.setClock('2026-12-25T20:40:00');
+  assert.equal((await status()).currentWindow.label, '晚课签到');
+  assert.equal((await client.call('phone', 'POST', '/api/login', { memberId: 1, doCheckin: true })).status, 200);
+  client.setClock('2026-12-25T21:20:00');
+  assert.equal((await status()).currentWindow, null);
+  client.setClock('2026-12-25T21:30:00');
+  assert.equal((await status()).myCheckins.length, 1);
+  assert.equal((await client.call('phone', 'POST', '/api/checkin')).data.message, '签退成功');
+  client.setClock('2026-12-26T19:00:00');
+  assert.equal((await status()).autoSigned.window, '签到');
+});
 
 test('动态二维码有效期、手动刷新作废、权限保护与扫码签到', async (t) => {
   const ctx = await setupServer();
@@ -305,7 +485,7 @@ test('跨日请假、按场撤销、待签转缺签，汇总和明细只统计�
   const summary = (await admin('summary' + period)).data;
   assert.deepEqual(summary.overall, { normal: 1, late: 0, pending: 0, leave: 1, absent: 2, total: 3, rate: '33.3%' });
   const csv = (await admin('export-summary.csv' + period)).data.split('\r\n');
-  assert.deepEqual(csv.slice(1), ['甲,1,1,0,1,0,0,100.0%', '乙,2,0,0,0,2,0,0.0%']);
+  assert.deepEqual(csv.slice(1), ['甲,1,1,0,1,0,0,100.0%,0', '乙,2,0,0,0,2,0,0.0%,0']);
   const details = (await admin('export.csv' + period)).data;
   assert.equal(details.split('\r\n').length, 5);
   assert.match(details, /甲,下午,请假,,,"'=1\+2,""备注"""/);

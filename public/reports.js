@@ -48,13 +48,18 @@ function openLeave(memberId, existing) {
     }
   });
   const picker = field('leaveWindow');
-  function fillSlots(slots) {
+  let slots = leaveOptions;
+  function fillSlots() {
     picker.replaceChildren(new Option('全部未签场次', 'all'));
-    for (const win of slots) picker.add(new Option(`${win.start} · ${win.label}`, win.key));
+    const id = Number(field('leaveMember').value);
+    for (const win of slots) {
+      if (win.ids.includes(id)) picker.add(new Option(`${win.start} · ${win.label}`, win.key));
+    }
     if (existing) picker.value = existing.window_key;
   }
-  fillSlots(leaveOptions);
+  fillSlots();
   if (existing) return;
+  field('leaveMember').onchange = fillSlots;
   field('leaveFrom').onchange = async event => {
     const input = event.target;
     const start = input.value;
@@ -63,7 +68,10 @@ function openLeave(memberId, existing) {
     if (!start) return;
     try {
       const data = await api('/api/admin/overview?date=' + start);
-      if (start === input.value) fillSlots(data.leaveOptions);
+      if (start === input.value) {
+        slots = data.leaveOptions;
+        fillSlots();
+      }
     } catch (error) {
       picker.add(new Option(error.message, ''));
     }
@@ -120,7 +128,7 @@ async function loadSummary() {
     field('summaryBody').innerHTML = data.perMember.map(member => {
       const settled = member.total - member.pending;
       const meter = settled ? `<progress max="${settled}" value="${member.normal + member.late}" aria-label="出勤率"></progress>` : '';
-      return `<tr><td><button data-detail="${member.member_id}">${escapeText(member.name)}</button></td>
+      return `<tr><td><button data-detail="${member.member_id}">${escapeText(member.name)}</button>${member.classCount ? ` <span class="badge info">晚课 ${member.classCount} 人次</span>` : ''}</td>
         <td>${member.total}</td><td>${member.normal}</td><td>${member.late}</td><td>${member.leave}</td>
         <td>${member.absent}</td><td>${member.pending}</td><td>${meter}${member.rate}</td></tr>`;
     }).join('');

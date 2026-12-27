@@ -50,6 +50,7 @@ function switchTab(name) {
   document.querySelectorAll('.mobile-bottom-nav [data-mtab]').forEach((b) => b.classList.toggle('active', b.dataset.mtab === name));
   document.querySelectorAll('.tab-panel').forEach(panel => panel.classList.toggle('hidden', panel.id !== 'tab-' + name));
   if (name === 'summary' && overview) loadSummary();
+  if (name === 'classes' && overview) loadClasses();
   if (name === 'live' && overview) {
     lastRenderedQr = '';
     pollLive();
@@ -141,7 +142,7 @@ function renderLive() {
   document.getElementById('liveTime').textContent = current ? current.start + ' – ' + current.end : '';
   if (pauseBtn.dataset.enabled !== String(enabled)) {
     pauseBtn.dataset.enabled = String(enabled);
-    pauseBtn.innerHTML = enabled ? UI.icon('pause') + '暂停签到' : UI.icon('play') + '恢复开放';
+    pauseBtn.innerHTML = enabled ? UI.icon('pause') + '暂停打卡' : UI.icon('play') + '恢复开放';
   }
   const temporary = Boolean(o.currentWindow?.tempUntil);
   document.getElementById('endTempBtn').classList.toggle('hidden', !temporary);
@@ -155,12 +156,12 @@ function renderLive() {
   document.getElementById('unsignedSideBox').innerHTML = o.stats.unsignedNames.length
     ? o.stats.unsignedNames.map(name => `<div class="person"><b aria-hidden="true">${UI.escapeHtml([...name][0])}</b>${UI.escapeHtml(name)}</div>`).join('')
     : empty(activeCount ? '本场无待签人员' : '暂无应签成员');
-  const signed = o.checkins.filter(entry => entry.window_key === o.focus?.key);
+  const signed = o.checkins.filter(entry => o.focus?.keys ? o.focus.keys.includes(entry.groupKey) : entry.groupKey === o.focus?.key);
   document.getElementById('recentFeedBox').innerHTML = signed.length
     ? signed.slice(0, 6).map(row => `<div class="feed-item"><strong>${UI.escapeHtml(row.name)}</strong>${statusBadge(row.status)}<time>${UI.formatTime(row.ts)}</time></div>`).join('')
-    : empty('本场暂无签到记录');
+    : empty('本场暂无打卡记录');
 
-  const records = [...o.checkins, ...o.leaves].filter(entry => !picker.value || entry.window_key === picker.value);
+  const records = [...o.checkins, ...o.leaves].filter(entry => !picker.value || entry.groupKey === picker.value);
   const items = records.map(entry => ({
     type: entry.ts ? 'checkin' : 'leave', name: entry.name, win: entry.label,
     status: entry.status, ts: entry.ts || entry.created_at, ip: entry.ip || '-', device: entry.device_code || '-', note: entry.note || entry.reason || ''
@@ -190,6 +191,8 @@ function renderForms(tab) {
     document.getElementById('openEnabledInput').checked = s.openEnabled;
     document.getElementById('targetSsidFormInput').value = s.targetWifiSsid || '';
     document.getElementById('windowsEditor').replaceChildren(...s.windows.map(buildWinRow));
+    document.getElementById('pairedInput').checked = s.windows[0].kind === 'in';
+    updatePairEditor();
   }
   if (tab === 'all' || tab === 'network') {
     document.getElementById('requireLanIpInput').checked = s.requireLanIp;
@@ -241,6 +244,24 @@ function renderRecentIps() {
     : '<div class="muted" style="font-size:13px">近 30 分钟暂无签到页访问记录（请先用手机打开签到页）</div>';
 }
 
+function updatePairEditor(rename = false) {
+  const toggle = document.getElementById('pairedInput');
+  const rows = document.querySelectorAll('.win-edit-grid');
+  if (toggle.checked && rows.length !== 2) {
+    toggle.checked = false;
+    return showAlert('请先保留两个时段，第一行签到，第二行签退', 'err');
+  }
+  document.getElementById('addWinBtn').disabled = toggle.checked;
+  rows.forEach((row, index) => {
+    const grace = row.querySelector('.w-grace');
+    grace.disabled = row.querySelector('.w-del').disabled = toggle.checked;
+    if (toggle.checked && rename) {
+      grace.value = 0;
+      row.querySelector('.w-label').value = index === 0 ? '签到' : '签退';
+    }
+  });
+}
+
 function buildWinRow(w) {
   const esc = window.UI.escapeHtml;
   const div = document.createElement('div');
@@ -276,7 +297,7 @@ async function pollLive() {
 
 document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('personalPassHelp').innerHTML = UI.helpIcon('开启后成员必须输入个人口令。请先为所有成员设置口令。');
-  document.getElementById('modeHelpSlot').innerHTML = window.UI.helpIcon('动态扫码：须先扫现场有效二维码获得入场资格；联网自动签：设备绑定姓名后连上目标 Wi-Fi 打开页面即自动签到。');
+  document.getElementById('modeHelpSlot').innerHTML = window.UI.helpIcon('动态扫码：签到和签退须分别扫码。联网自动签：绑定后打开页面可自动签到，签退仍需手动确认。');
   document.getElementById('graceHelpSlot').innerHTML = window.UI.helpIcon('例如 08:00–09:00、宽限 10 分钟：09:00 前签为正常，09:00–09:10 签为迟到，09:10 后不能再签。临时开放优先级高于预设时段。');
   document.getElementById('importHelpSlot').innerHTML = window.UI.helpIcon('每行一人：写“姓名,口令”指定口令；只写姓名可稍后用「生成口令」批量补齐。');
   document.getElementById('wifiNameHelp').innerHTML = window.UI.helpIcon('只用于提示成员该连哪个 Wi-Fi，系统实际校验的是来源公网 IP。');
@@ -386,13 +407,16 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
+  document.getElementById('pairedInput').addEventListener('change', () => updatePairEditor(true));
   document.getElementById('addWinBtn').addEventListener('click', () => {
     document.getElementById('windowsEditor').appendChild(buildWinRow({ label: '新时段', start: '19:00', end: '20:00', grace: 10 }));
   });
 
   document.getElementById('saveRulesBtn').addEventListener('click', async () => {
-    const windows = [...document.querySelectorAll('.win-edit-grid')].map((row) => ({
+    const paired = document.getElementById('pairedInput').checked;
+    const windows = [...document.querySelectorAll('.win-edit-grid')].map((row, index) => ({
       key: row.dataset.key,
+      kind: paired ? ['in', 'out'][index] : undefined,
       label: row.querySelector('.w-label').value.trim(),
       start: row.querySelector('.w-start').value,
       end: row.querySelector('.w-end').value,

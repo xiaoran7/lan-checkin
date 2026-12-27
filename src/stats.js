@@ -1,6 +1,7 @@
 'use strict';
 const { todayStr } = require('./net');
-const { toMinutes, hm } = require('./settings');
+const { toMinutes, closeMinute, hm } = require('./settings');
+const { classCalendar, classWindow } = require('./classes');
 
 function fmtTime(iso) {
   const d = new Date(iso);
@@ -27,6 +28,8 @@ function dateRange(from, to) {
 
 function attendance(store, from, to, now) {
   const dates = dateRange(from, to);
+  const calendar = classCalendar(store, from, to);
+  const lateByDate = new Map(dates.map(date => [date, calendar(date).late]));
   const members = store.listMembers();
   const checkins = store.listCheckins({ from, to });
   const leaves = store.listLeaves({ from, to });
@@ -60,22 +63,33 @@ function attendance(store, from, to, now) {
     }
     const activity = activities.get(key);
     activity.roster.add(entry.member_id);
-    entry.label = activity.label;
-    entry.status = entry.ts ? checkinStatus(entry.ts, activity) : 'leave';
+    const late = activity.kind && lateByDate.get(entry.date).has(entry.member_id);
+    const slot = late ? classWindow(activity) : activity;
+    entry.groupKey = late ? 'class:' + activity.kind : activity.key;
+    entry.label = slot.label;
+    entry.status = entry.ts ? checkinStatus(entry.ts, slot) : 'leave';
   }
   const index = entry => [entry.date, entry.window_key, entry.member_id].join('/');
   const records = new Map([...leaves, ...checkins].map(entry => [index(entry), entry]));
   const validLeaves = leaves.filter(entry => records.get(index(entry)) === entry);
   const today = todayStr(now);
-  const windows = [...activities.values()].filter(win => win.date < today || (win.date === today && win.start <= hm(now)))
+  const slots = [...activities.values()].flatMap(win => {
+    const late = lateByDate.get(win.date);
+    if (!win.kind || !late.size) return [win];
+    const ids = [...win.roster];
+    const regular = { ...win, roster: new Set(ids.filter(id => !late.has(id))) };
+    const evening = { ...classWindow(win), key: 'class:' + win.kind, originalKey: win.key, roster: new Set(ids.filter(id => late.has(id))) };
+    return evening.roster.size ? [regular, evening] : [regular];
+  });
+  const windows = slots.filter(win => win.date < today || (win.date === today && win.start <= hm(now)))
     .sort((first, second) => first.date.localeCompare(second.date) || first.start.localeCompare(second.start));
   const temporary = store.getSettings().temporary;
   for (const win of windows) {
     win.pending = win.date === today && (win.tempUntil
       ? win.key === temporary?.key && now.getTime() < win.tempUntil
-      : toMinutes(hm(now)) <= toMinutes(win.end) + win.grace);
+      : toMinutes(hm(now)) < closeMinute(win));
   }
-  return { members, checkins, leaves: validLeaves, records, windows, activities };
+  return { members, checkins, leaves: validLeaves, records, windows, activities, slots };
 }
 
 function summarizeAttendance(report, windowKey) {
@@ -90,7 +104,8 @@ function summarizeAttendance(report, windowKey) {
     if (windowKey && win.key !== windowKey) continue;
     for (const id of win.roster) {
       const row = totals.get(id);
-      const entry = records.get([win.date, win.key, id].join('/'));
+      if (win.eveningClass) row.classCount = (row.classCount || 0) + 1;
+      const entry = records.get([win.date, win.originalKey || win.key, id].join('/'));
       const status = entry?.status || (win.pending ? 'pending' : 'absent');
       for (const target of [row, overall]) {
         if (status !== 'leave') target.total++;
@@ -109,10 +124,11 @@ function summarizeAttendance(report, windowKey) {
 }
 
 function progress(report, windowKey) {
-  const activity = report.windows.find(win => win.key === windowKey);
-  const roster = report.members.filter(member => activity?.roster.has(member.id));
-  const signed = report.checkins.filter(row => row.window_key === windowKey);
-  const leave = report.leaves.filter(row => row.window_key === windowKey);
+  const keys = new Set(Array.isArray(windowKey) ? windowKey : [windowKey]);
+  const activities = report.windows.filter(win => keys.has(win.key));
+  const roster = report.members.filter(member => activities.some(win => win.roster.has(member.id)));
+  const signed = report.checkins.filter(row => keys.has(row.groupKey));
+  const leave = report.leaves.filter(row => keys.has(row.groupKey));
   const present = new Set([...signed, ...leave].map(row => row.member_id));
   const stats = {
     activeCount: roster.length, expectedCount: roster.length - leave.length, signedCount: signed.length, leaveCount: leave.length,
