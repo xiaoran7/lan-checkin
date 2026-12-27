@@ -2,6 +2,15 @@
 .m-topbar>div,.m-page { width:min(100%,510px); margin:auto; }
 .m-topbar>div { padding:15px 18px; display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .m-topbar .brand { font-size:21px; }
+.site-name { display:flex; align-items:center; min-width:0; }
+#siteTitle { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#rulesBtn { flex:none; width:40px; min-height:40px; border-radius:50%; }
+#rulesBtn .icon { width:22px; height:22px; }
+.rules-times { background:var(--primary-soft); color:#16438e; border-radius:12px; padding:10px 14px; }
+.rules-times div { display:flex; justify-content:space-between; gap:10px; padding:4px 0; font-size:14px; }
+.rules-times span { flex:none; font-variant-numeric:tabular-nums; }
+.rules-copy h3 { margin:15px 0 4px; }
+.rules-copy p { font-size:14px; line-height:1.65; color:var(--text-secondary); }
 .m-page { padding:0 14px 24px; }
 .m-hero { padding:20px 8px 18px; display:flex; flex-direction:column; align-items:center; gap:9px; text-align:center; background:linear-gradient(0deg,#f5f8fd,transparent 22%,transparent 88%,#f5f8fd),var(--dots); }
 .dial { --accent:var(--primary); position:relative; isolation:isolate; display:flex; flex-direction:column; justify-content:center; align-items:center; gap:6px; width:clamp(160px,24dvh,216px); aspect-ratio:1; padding:20px; border-radius:50%; background:conic-gradient(var(--accent) var(--remaining,100%),#cfe1ff 0); box-shadow:0 7px 22px #1d54bb11; }
@@ -16,6 +25,7 @@
 #deadline { font-size:clamp(34px,5.6dvh,48px); line-height:1.1; letter-spacing:-.035em; }
 #deadline.long { font-size:clamp(24px,3.6dvh,32px); }
 #heroSub { font-weight:500; font-size:16px; background:#f5f8fd; padding-inline:8px; }
+.hero-info { display:grid; justify-items:center; gap:6px; min-width:0; }
 .step-card { margin:0 0 14px; }
 .device-info { text-align:right; font-size:13px; color:var(--text-secondary); }
 .device-info code { color:var(--ink); letter-spacing:.04em; }
@@ -42,7 +52,49 @@
 .win-chip::before { content:""; width:9px; height:9px; background:#bdcadc; border-radius:50%; }
 .win-chip.active::before { background:#12aa55; }
 .win-chip .badge { font-size:12px; padding-inline:6px; }
-footer { text-align:center; font-size:13px; margin:22px auto 0; color:var(--text-muted); }
+footer { text-align:center; font-size:13px; margin:22px auto env(safe-area-inset-bottom); color:var(--text-muted); }
+@media(max-width:900px), (max-height:550px) and (pointer:coarse) {
+  .m-topbar>div { padding-block:9px; gap:4px; }
+  .m-topbar .brand { gap:7px; font-size:19px; }
+  .m-topbar .brand .icon { width:29px; height:29px; }
+  #netBadge { font-size:13px; padding-inline:8px; }
+  .m-page input:not([type=checkbox]) { font-size:16px; }
+  .m-hero { padding-block:14px; }
+  .m-hero:is(.ready,.late) { flex-direction:row; justify-content:center; gap:clamp(10px,5vw,26px); }
+  .m-hero:is(.ready,.late) .dial { width:clamp(108px,30vw,138px); flex:none; padding:10px; gap:2px; }
+  .m-hero:is(.ready,.late) .dial::before { inset:6px; }
+  .m-hero:is(.ready,.late) .dial::after { display:none; }
+  .m-hero:is(.ready,.late) #heroTitle { font-size:14px; max-height:2.7em; }
+  #deadline { font-size:clamp(24px,7vw,31px); }
+  #deadline.long { font-size:clamp(17px,5vw,22px); }
+  #heroSub { padding-inline:2px; font-size:15px; }
+  #accessMode { font-size:13px; }
+  .step-card { padding:15px; margin-bottom:12px; }
+  .step-card .card-head { margin-bottom:10px; }
+  .step-card h2 { font-size:17px; }
+  .member-grid { gap:7px; max-height:155px; }
+  .member-tile { padding-inline:4px; }
+  #passLabel { margin-block:8px; gap:4px; }
+  .remember-line { min-height:40px; margin:4px 0 8px; }
+  .schedule { padding-bottom:4px; }
+  .win-chip { column-gap:6px; }
+  .win-chip .badge { padding-inline:5px; }
+}
+@media(max-width:375px), (max-height:690px) and (pointer:coarse) {
+  .member-grid { max-height:107px; }
+  .win-chip:has(.badge) { grid-template-columns:9px 1fr auto; row-gap:2px; }
+  .win-chip:has(.badge)>span:not(.badge) { grid-column:2; grid-row:2; color:var(--text-secondary); }
+  .win-chip .badge { grid-column:3; grid-row:1 / 3; }
+}
+@media(max-width:600px) and (max-height:615px) {
+  .m-topbar>div { padding-block:5px; }
+  .m-hero:is(.ready,.late) { padding-block:6px; }
+  .m-hero:is(.ready,.late) .dial { width:94px; }
+  #deadline { font-size:22px; }
+  #deadline.long { font-size:15px; }
+  .step-card { padding:12px; }
+  .member-grid { margin-block:5px; }
+}
 @media(max-width:360px) {
   .m-page { padding-inline:9px; }
   .m-topbar>div { padding-inline:12px; }

@@ -46,8 +46,8 @@ async function refreshBoard() {
   document.getElementById('boardWindowLabel').textContent = current?.label || '现场签到';
   document.getElementById('boardTime').textContent = current
     ? current.start + ' – ' + current.end + (current.grace ? '  ·  宽限 ' + current.grace + ' 分钟' : '') : '';
-  document.getElementById('wifiLabel').textContent = d.settings.targetWifiSsid
-    ? '请先连接 ' + d.settings.targetWifiSsid : method;
+  document.getElementById('wifiLabel').textContent = (d.settings.targetWifiSsid ? `连接 ${d.settings.targetWifiSsid} · ` : '') +
+    (dynamic ? method : '固定网址入口 · 无需扫码');
 
   const showUrl = d.settings.mode === 'qr' ? d.qr.url : d.qr.baseUrl;
   if (!active) currentUrl = '';

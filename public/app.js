@@ -40,12 +40,47 @@ function formError(msg, id = 'formErr') {
   el.classList.toggle('hidden', !msg);
 }
 
+function showRules() {
+  const data = statusData;
+  const windows = (data?.windows || []).filter(win => !win.tempUntil || win.key === data.currentWindow?.key);
+  const paired = windows.some(win => win.kind === 'out');
+  const times = windows.map(win => `<div><strong>${UI.escapeHtml(win.label)}</strong>
+    <span>${UI.escapeHtml(win.start)} – ${UI.escapeHtml(win.end)}${win.grace ? `（宽限 ${Number(win.grace)} 分钟）` : ''}</span></div>`).join('');
+  const wifi = data?.requireLanIp ? `先连接${data.targetWifiSsid ? `「${UI.escapeHtml(data.targetWifiSsid)}」` : '指定 Wi-Fi'}。` : '';
+  const method = data?.mode === 'qr' ? '每次打卡请扫现场最新二维码，过期后重新扫码。'
+    : data?.mode === 'auto' ? '已记住身份的浏览器在签到时段打开页面会自动签到。' : '';
+  UI.openModal({
+    title: '签到规则', showConfirm: false,
+    bodyHtml: `<div class="rules-copy">
+      ${times ? `<div class="rules-times">${times}</div>` : '<p>暂时无法获取今日时段，请检查网络后刷新。</p>'}
+      <h3>怎么签到？</h3>
+      <p>${wifi}${method}首次打卡请选择自己的姓名，按提示输入个人口令并确认。公共电脑不要勾选“记住我”。</p>
+      ${paired ? `<h3>怎么签退？</h3>
+      <p>按本人排班签到、签退各一次。签到满 30 分钟后，在签退时段手动确认。${windows.some(win => win.eveningClass) ? '晚课班按管理员排班执行。' : ''}时段按服务器时间，到点截止。</p>` : ''}
+      <h3>手机和电脑能换着用吗？</h3>
+      <p>手机、电脑都可以。当天一个浏览器只能给一人打卡，${paired ? '签退请用签到时的浏览器。' : '请勿中途切换浏览器。'}当天换机需管理员解绑。次日 00:00 后可换设备，先用新设备签到即可。</p>
+    </div>`
+  });
+}
+
+const missingArrival = '今天没有签到记录，无法签退。若已签到，请联系管理员核对场次。';
+
+function failureReason(error) {
+  if (error instanceof TypeError || error instanceof SyntaxError) return '暂时无法确认打卡结果。请检查网络，刷新查看今日记录后再决定是否重试。';
+  if (error.code === 'NEED_CHECKIN') return missingArrival;
+  if (error.code === 'OUTSIDE_WINDOW') return '当前不在你的打卡时段，请查看今日时段或联系管理员核对排班。';
+  if (error.code === 'NEED_LOGIN') return '登录已失效，请刷新页面，重新选择姓名并输入个人口令。';
+  if (error.status === 401) return '个人口令错误，请核对姓名和口令。忘记口令请联系管理员重设。';
+  return error.message;
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...options, body: options.body ? JSON.stringify(options.body) : undefined });
   const data = await res.json();
   if (!res.ok || !data.ok) {
     const err = new Error(data.error || '请求失败');
     err.code = data.code;
+    err.status = res.status;
     throw err;
   }
   return data;
@@ -66,7 +101,7 @@ function renderMemberGrid() {
   }
   grid.innerHTML = list.length
     ? list.map((m) => `<button type="button" role="radio" aria-checked="${String(m.id) === String(selectedMemberId)}" class="member-tile${String(m.id) === String(selectedMemberId) ? ' selected' : ''}" data-mid="${m.id}" data-need="${m.need_pass || statusData.requirePersonalPass}">${window.UI.escapeHtml(m.name)}</button>`).join('')
-    : `<div class="muted" style="grid-column:1/-1;text-align:center;padding:14px">${(statusData.memberOptions || []).length ? '没有匹配的姓名' : '管理员尚未导入名单'}</div>`;
+    : '<div class="muted" style="grid-column:1/-1;text-align:center;padding:14px">只显示当前时段可打卡的成员。请核对姓名和排班，仍找不到请联系管理员。</div>';
   updatePassVisibility();
 }
 
@@ -107,6 +142,11 @@ function render() {
   const timer = document.getElementById('deadline');
   const myCur = d.currentWindow && d.myCheckins.find(entry => entry.window_key === d.currentWindow.key);
   const ready = canSignNow(d) && !myCur;
+  const mode = document.getElementById('accessMode');
+  mode.hidden = !ready;
+  mode.textContent = d.mode === 'qr' ? '扫码验证通过' : '联网模式 · 无需扫码';
+  if (!ready || d.member) formError('');
+  if (!ready || !d.member) formError('', 'signErr');
   scanner.show(Boolean(d.networkOk && d.openEnabled && d.currentWindow && d.mode === 'qr' && !d.checkoutBlock && !ready && !myCur));
   document.getElementById('networkGuide').classList.toggle('hidden', d.networkOk || Boolean(myCur));
   let state = 'waiting';
@@ -121,7 +161,7 @@ function render() {
   } else if (!d.networkOk) {
     iconName = 'wifi';
     title = '请切换网络';
-    sub = '请连接' + targetSsidText;
+    sub = '当前网络未通过验证，请连接' + targetSsidText;
   } else if (!d.openEnabled) {
     iconName = 'pause';
     title = action + '暂停';
@@ -132,20 +172,21 @@ function render() {
     sub = next ? `${next.start} 开始${next.kind ? next.label : '签到'}` : '今日暂无后续时段';
   } else if (d.checkoutBlock) {
     title = d.needsCheckin ? '无法签退' : '暂不能签退';
-    sub = d.checkoutBlock;
+    sub = d.needsCheckin ? missingArrival : d.checkoutBlock;
   } else if (!ready) {
     iconName = 'qr';
     title = checkout ? '请扫描签退码' : d.currentWindow.eveningClass ? '请扫码晚课签到' : '请扫描现场码';
     sub = scanError || '扫描大屏或海报上的最新二维码';
   } else {
     state = d.currentPhase === 'late' ? 'late' : 'ready';
-    title = d.currentWindow.mixed && selected ? action : d.currentWindow.label;
+    title = d.currentWindow.mixed ? action : d.currentWindow.label;
     const passFirst = d.mode === 'qr' && d.passExpiresAt && d.passExpiresAt <= d.closesAt;
     const expiresAt = passFirst ? d.passExpiresAt : d.closesAt;
     const nextCutoff = d.receivedAt + expiresAt - d.nowMs;
     if (timer.hidden || Math.abs(nextCutoff - cutoff) > 1000) countdownDuration = Math.max(1, (expiresAt - d.nowMs) / 1000);
     cutoff = nextCutoff;
-    sub = (state === 'late' ? '迟到宽限中 · ' : '') + (passFirst ? '扫码资格剩余时间' : `距离${action}截止`);
+    sub = (state === 'late' ? '迟到宽限中 · ' : '') + (passFirst ? '扫码资格剩余时间'
+      : d.currentWindow.mixed ? '当前场次剩余时间' : `距离${action}截止`);
   }
   hero.className = 'm-hero ' + state;
   timer.hidden = !ready;
@@ -214,13 +255,14 @@ async function refresh() {
   if (previous?.currentWindow?.key !== statusData.currentWindow?.key || previous?.date !== statusData.date) {
     document.getElementById('alert').classList.add('hidden');
     document.getElementById('noteInput').value = '';
+    formError('');
+    formError('', 'signErr');
   }
   render();
-  if (!previous?.member && statusData.member) formError('');
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  document.getElementById('bindHelpSlot').innerHTML = UI.helpIcon('每天首次打卡后，请用同一浏览器签退。次日可换设备。勾选记住我后，联网自动签到模式下打开页面可自动签到，公共电脑请勿勾选。');
+  document.getElementById('rulesBtn').onclick = showRules;
   document.getElementById('deviceHelp').innerHTML = UI.helpIcon('当天换机请联系管理员核对设备码并解绑。次日首次签到可换设备，换机成功后旧浏览器不再免登录。');
   document.getElementById('forgetDevice').onclick = async () => {
     try {
@@ -272,7 +314,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (data.status === 'late') showAlert('超过正常截止时间，本次记为迟到', 'warn');
       await refresh();
     } catch (err) {
-      formError(err.message);
+      formError(failureReason(err));
     } finally {
       submitting = false;
       render();
@@ -289,7 +331,7 @@ document.addEventListener('DOMContentLoaded', () => {
       formError('', 'signErr');
       await refresh();
     } catch (err) {
-      formError(err.message, 'signErr');
+      formError(failureReason(err), 'signErr');
     } finally { submitting = false; render(); }
   });
 

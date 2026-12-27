@@ -29,6 +29,15 @@ function localToday(d = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+function labelCells(body) {
+  const headings = body.closest('table').tHead.rows[0].cells;
+  for (const row of body.rows) {
+    for (const cell of row.cells) {
+      if (cell.colSpan === 1) cell.dataset.label = headings[cell.cellIndex].textContent;
+    }
+  }
+}
+
 function updateTempBadge() {
   const badge = document.getElementById('tempCountdownBadge');
   if (!badge || !overview) return;
@@ -90,6 +99,8 @@ function renderQr() {
   const q = overview.qr;
   const active = overview.settings.openEnabled && overview.currentWindow;
   const dynamic = overview.settings.mode === 'qr';
+  document.getElementById('codeHeading').textContent = dynamic ? '动态签到码' : '固定网址入口';
+  document.getElementById('adminQrCanvas').setAttribute('aria-label', dynamic ? '现场动态码' : '签到网页入口');
   document.querySelector('.qr-hero-box').classList.toggle('offline', !active);
   document.querySelector('.qr-timer-line').classList.toggle('hidden', !dynamic);
   document.getElementById('refreshQrNow').classList.toggle('hidden', !active || !dynamic);
@@ -173,6 +184,7 @@ function renderLive() {
     const badge = statusBadge(it.status);
     return `<tr><td>${window.UI.escapeHtml(it.name)}</td><td>${window.UI.escapeHtml(it.win)}</td><td>${badge}</td><td>${it.type === 'checkin' ? window.UI.formatTime(it.ts) : '-'}</td><td>${window.UI.escapeHtml(it.ip)}</td><td><code>${it.device}</code></td><td>${window.UI.escapeHtml(it.note)}</td></tr>`;
   }).join('') : '<tr><td colspan="7" class="blank">暂无记录</td></tr>';
+  labelCells(body);
 }
 
 function statusBadge(status) {
@@ -231,6 +243,7 @@ function renderMembers() {
     mb.appendChild(tr);
   }
   if (!mb.childElementCount) mb.innerHTML = '<tr><td colspan="6" class="blank">' + (query ? '未找到该成员' : '请先导入成员') + '</td></tr>';
+  labelCells(mb);
 }
 
 function renderRecentIps() {

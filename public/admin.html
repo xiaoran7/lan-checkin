@@ -85,7 +85,7 @@
 
               <div class="dash-grid">
                 <section class="card qr-card">
-                  <div class="card-head"><h2>现场二维码</h2><a href="/qr" target="_blank" data-icon="external" aria-label="打开二维码海报"></a></div>
+                  <div class="card-head"><h2 id="codeHeading">现场二维码</h2><a href="/qr" target="_blank" data-icon="external" aria-label="打开二维码海报"></a></div>
                   <div class="qr-hero-box offline">
                     <div class="qr-stage">
                       <div class="qr-frame"><canvas id="adminQrCanvas" role="img" aria-label="现场签到二维码"></canvas></div>
@@ -93,7 +93,7 @@
                     </div>
                     <div class="qr-controls">
                       <span class="qr-timer-line"><strong id="qrLeftSec">--</strong> 秒后换码</span>
-                      <span id="fixedCode" class="hidden">联网自动签到</span>
+                      <span id="fixedCode" class="hidden">仅打开网页 · 打卡无需扫码</span>
                       <button id="refreshQrNow" class="small" data-icon="refresh">换码</button>
                     </div>
                   </div>
@@ -129,7 +129,7 @@
                   <label>签到标题 <input id="siteTitleInput" maxlength="20" required /></label>
                   <div class="field-block">
                     <div class="field-help"><label for="modeInput" style="margin:0">签到方式</label> <span id="modeHelpSlot"></span></div>
-                    <select id="modeInput"><option value="qr">动态扫码签到</option><option value="auto">联网自动签到</option></select>
+                    <select id="modeInput"><option value="qr">动态扫码签到（必须扫码）</option><option value="auto">联网自动签到（无需扫码）</option></select>
                   </div>
                 </div>
                 <label class="field"><span>目标 Wi-Fi 名称 <span id="wifiNameHelp"></span></span><input id="targetSsidFormInput" maxlength="32" placeholder="例如 Office_5G，留空则不显示具体名称" /></label>

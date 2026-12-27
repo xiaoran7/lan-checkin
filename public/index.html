@@ -11,7 +11,10 @@
 <body>
   <header class="m-topbar">
     <div>
-      <h1 class="brand" data-icon="scan"><span id="siteTitle">组内签到</span></h1>
+      <div class="site-name">
+        <h1 class="brand" data-icon="scan"><span id="siteTitle">组内签到</span></h1>
+        <button id="rulesBtn" type="button" class="icon-btn" data-icon="help" aria-label="查看签到规则" aria-haspopup="dialog"></button>
+      </div>
       <span id="netBadge" class="badge muted" data-icon="wifi"><span id="networkStatus">检测中</span></span>
     </div>
   </header>
@@ -22,14 +25,17 @@
         <h2 id="heroTitle" aria-live="polite">正在加载</h2>
         <strong id="deadline" role="timer" hidden></strong>
       </div>
-      <div id="heroSub">正在检测签到条件</div>
+      <div class="hero-info">
+        <span id="accessMode" class="badge info" hidden></span>
+        <div id="heroSub">正在检测签到条件</div>
+      </div>
     </section>
     <section class="step-card hidden" id="networkGuide">
       <h2>连接指引</h2>
       <div class="step-row">
         <span class="step-num">1</span>
         <div>
-          <strong>打开手机 Wi-Fi 设置</strong>
+          <strong>检查当前网络</strong>
           <p>连接 <strong id="targetSsidText">目标 Wi-Fi</strong></p>
         </div>
       </div>
@@ -61,7 +67,6 @@
     <section class="step-card hidden" id="loginCard" aria-labelledby="loginTitle">
       <div class="card-head">
         <h2 id="loginTitle">选择你的姓名</h2>
-        <span id="bindHelpSlot"></span>
       </div>
       <form id="loginForm" novalidate>
         <div class="search-field" data-icon="search">

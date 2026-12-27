@@ -41,7 +41,8 @@
       document.getElementById('pRefreshBtn').classList.toggle('hidden', !dynamic || !d.available);
       document.getElementById('pUrl').textContent = dynamic && !d.available ? '当前未开放' : dynamic ? '' : d.baseUrl;
       const action = d.currentWindow?.mixed ? '打卡（按个人排班）' : d.currentWindow?.kind === 'out' ? '签退' : '签到';
-      document.getElementById('pSsidHint').textContent = (d.targetWifiSsid ? `请先连接 ${d.targetWifiSsid}，` : '') + '扫码' + action;
+      document.getElementById('pSsidHint').textContent = (d.targetWifiSsid ? `请先连接 ${d.targetWifiSsid}，` : '') +
+        (dynamic ? `请扫现场码${action}` : '固定网址入口 · 打卡无需扫码');
       if (url !== curUrl) {
         window.QR.toCanvas(document.getElementById('pCanvas'), url, 10, 4);
         curUrl = url;

@@ -59,6 +59,9 @@
   #codeBox { width:min(68vw,360px); }
   .board-data { padding:18px 0 0; border-top:1px solid var(--line); border-left:none; }
   .board-counts,.board-heading { gap:16px; }
+  .board-heading h2 { font-size:clamp(20px,6vw,30px); }
+  .big-stat { flex-wrap:wrap; gap:6px; }
+  .big-stat strong { font-size:clamp(32px,10vw,48px); }
   #leaveBadge { padding-left:16px; }
   .poster-nav { font-size:14px; }
 }

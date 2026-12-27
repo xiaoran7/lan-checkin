@@ -132,6 +132,7 @@ async function loadSummary() {
         <td>${member.total}</td><td>${member.normal}</td><td>${member.late}</td><td>${member.leave}</td>
         <td>${member.absent}</td><td>${member.pending}</td><td>${meter}${member.rate}</td></tr>`;
     }).join('');
+    labelCells(field('summaryBody'));
     field('sumExportBtn').disabled = field('rangeDetailBtn').disabled = false;
   } catch (error) { resetSummary(error.message); }
 }
