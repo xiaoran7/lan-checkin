@@ -39,8 +39,9 @@ function windowPhase(win, now) {
 }
 
 function csvEscape(val) {
-  const s = String(val ?? '');
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  const text = String(val ?? '');
+  const safe = /^\s*[=+@-]/.test(text) ? "'" + text : text;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 function createApp(options = {}) {
@@ -349,13 +350,16 @@ function createApp(options = {}) {
       if (req.method === 'POST' && pathname === '/api/admin/leaves') {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(body.date || '')) return send(res, 400, { ok: false, error: '日期格式错误' });
         const memberId = Number(body.memberId);
-        const report = attendance(store, body.date, body.date, nowFn());
-        const keys = [...report.activities.values()]
-          .filter(win => win.roster.has(memberId) && (!body.windowKey || body.windowKey === 'all' || win.key === body.windowKey))
-          .map(win => win.key);
-        if (!keys.length) throw new Error('所选场次没有该成员');
-        store.setLeave(memberId, body.date, keys, body.reason || '');
-        return send(res, 200, { ok: true });
+        const to = body.to ?? body.date;
+        const report = attendance(store, body.date, to, nowFn());
+        const single = to === body.date && body.windowKey && body.windowKey !== 'all';
+        const slots = [...report.activities.values()].filter(win => {
+          if (!win.roster.has(memberId) || (body.windowKey && body.windowKey !== 'all' && win.key !== body.windowKey)) return false;
+          const record = report.records.get([win.date, win.key, memberId].join('/'));
+          return !record || (single && record.status === 'leave');
+        });
+        store.setLeave(memberId, slots, body.reason || '');
+        return send(res, 200, { ok: true, count: slots.length });
       }
       if (req.method === 'POST' && pathname === '/api/admin/leaves/remove') {
         store.removeLeave(Number(body.memberId), body.date, body.windowKey || 'all');
@@ -368,35 +372,27 @@ function createApp(options = {}) {
         return send(res, 200, { ok: true });
       }
 
-      if (req.method === 'GET' && pathname === '/api/admin/summary') {
-        const from = url.searchParams.get('from') || todayStr(nowFn());
-        const to = url.searchParams.get('to') || from;
-        const report = attendance(store, from, to, nowFn());
-        return send(res, 200, { ok: true, from, to, ...summarizeAttendance(report) });
-      }
-
-      if (req.method === 'GET' && (pathname === '/api/admin/export.csv' || pathname === '/api/admin/export-summary.csv')) {
-        const date = url.searchParams.get('date');
-        const from = url.searchParams.get('from') || date || todayStr(nowFn());
-        const to = url.searchParams.get('to') || from;
-        const report = attendance(store, from, to, nowFn());
+      if (req.method === 'GET' && ['/api/admin/summary', '/api/admin/export.csv', '/api/admin/export-summary.csv'].includes(pathname)) {
+        const now = nowFn();
+        const from = url.searchParams.get('from') ?? url.searchParams.get('date') ?? todayStr(now);
+        const to = url.searchParams.get('to') ?? from;
+        const summary = summarizeAttendance(attendance(store, from, to, now), url.searchParams.get('window'));
+        if (pathname.endsWith('/summary')) return send(res, 200, { ok: true, from, to, ...summary });
+        if (!summary.cells.length) throw new Error('该区间没有已开始的应考勤场次，暂无可导出的记录');
         let lines, filename;
         if (pathname.endsWith('export-summary.csv')) {
-          const summary = summarizeAttendance(report);
-          lines = ['\uFEFF姓名,应签次数,正常,迟到,请假,缺签,出勤率'];
+          lines = ['\uFEFF姓名,应签次数,正常,迟到,请假,缺签,待签,出勤率'];
           for (const m of summary.perMember) {
-            const rate = m.total ? `${(((m.normal + m.late) / m.total) * 100).toFixed(1)}%` : '-';
-            lines.push([m.name, m.total, m.normal, m.late, m.leave, m.absent, rate].map(csvEscape).join(','));
+            lines.push([m.name, m.total, m.normal, m.late, m.leave, m.absent, m.pending, m.rate].map(csvEscape).join(','));
           }
           filename = `summary-${from}-${to}.csv`;
         } else {
-          const { checkins: rows, leaves } = report;
-          lines = ['\uFEFF日期,姓名,时段,状态,签到时间,IP,备注/原因,设备码'];
-          for (const r of rows) {
-            const st = r.status === 'late' ? '迟到' : '正常';
-            lines.push([r.date, r.name, r.label, st, `${r.date} ${fmtTime(r.ts)}`, r.ip, r.note, r.device_code].map(csvEscape).join(','));
+          const labels = { normal: '正常', late: '迟到', leave: '请假', absent: '缺签', pending: '待签' };
+          lines = ['\uFEFF日期,姓名,时段,状态,签到时间,IP,备注/原因,设备码,场次开始'];
+          for (const row of summary.cells) {
+            lines.push([row.date, row.name, row.label, labels[row.status], row.ts ? `${row.date} ${fmtTime(row.ts)}` : '',
+              row.ip, row.note ?? row.reason, row.device_code, row.start].map(csvEscape).join(','));
           }
-          for (const l of leaves) lines.push([l.date, l.name, l.label, '请假', '', '', l.reason, ''].map(csvEscape).join(','));
           filename = `checkin-${from}-${to}.csv`;
         }
         return send(res, 200, lines.join('\r\n'), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` });

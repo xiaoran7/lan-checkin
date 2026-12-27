@@ -297,14 +297,12 @@ function openDb(filePath, nowFn = () => new Date()) {
       FROM checkins c LEFT JOIN activities a ON a.date = c.date AND a.window_key = c.window_key
       WHERE c.member_id = ? AND c.date = ?`).all(memberId, date),
     dayActivities: date => db.prepare('SELECT details FROM activities WHERE date = ?').all(date).map(row => JSON.parse(row.details)),
-    setLeave(memberId, date, keys, reason = '') {
-      const signed = new Set(this.getMemberCheckinsForDate(memberId, date).map(row => row.window_key));
-      const pending = keys.filter(key => !signed.has(key));
-      if (!pending.length) throw new Error('已签到的场次不能重复请假');
+    setLeave(memberId, slots, reason = '') {
+      if (!slots.length) throw new Error('没有可请假的场次，请检查排班、成员和签到情况');
       transaction(() => {
         const insert = db.prepare(`INSERT INTO leaves(member_id, date, window_key, reason, created_at) VALUES(?, ?, ?, ?, ?)
           ON CONFLICT(member_id, date, window_key) DO UPDATE SET reason=excluded.reason`);
-        for (const key of pending) insert.run(memberId, date, key, String(reason || '').slice(0, 100), nowFn().toISOString());
+        for (const slot of slots) insert.run(memberId, slot.date, slot.key, String(reason).trim().slice(0, 100), nowFn().toISOString());
       });
     },
     removeLeave(memberId, date, windowKey) {

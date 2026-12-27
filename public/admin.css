@@ -86,6 +86,18 @@ td .badge { font-size:13px; }
 #membersBody button { white-space:nowrap; }
 #membersBody button:not(.danger) { color:var(--primary); }
 #summaryBody progress { accent-color:var(--primary); width:72px; margin-right:10px; }
+#summaryCaption { margin-bottom:12px; }
+#summaryStats dd { font-size:clamp(20px,3vw,32px); }
+#summaryBody button { border:none; padding:4px 0; min-height:32px; font-weight:600; color:var(--primary); }
+.leave-toolbar { margin:0; justify-content:space-between; }
+.leave-entry,.detail-entry { display:flex; align-items:center; gap:10px; padding-top:12px; margin-top:12px; border-top:1px solid var(--border-soft); }
+.leave-entry>div,.detail-entry>div { flex:1; min-width:0; overflow-wrap:anywhere; }
+.leave-entry p,.detail-entry p { margin-top:3px; white-space:pre-wrap; }
+#leaveList .blank { padding:18px 0 0; }
+details.form-card summary { cursor:pointer; font-weight:600; }
+details.form-card[open] summary { margin-bottom:14px; }
+.modal-content .field { min-width:0; }
+.modal-content input[type=date] { max-width:100%; }
 .duration-options { display:flex; gap:10px; margin:0 0 20px; }
 .duration-options button { flex:1; }
 @media(max-width:1020px) {
@@ -99,6 +111,12 @@ td .badge { font-size:13px; }
   .toolbar { gap:10px; }
 }
 @media(max-width:767px) {
+  #summaryStats { grid-template-columns:repeat(2,1fr); row-gap:12px; }
+  #summaryStats>div:nth-child(3) { padding-left:4px; }
+  #summaryStats>div:nth-child(3)::before { display:none; }
+  #sumQueryBtn { width:100%; }
+  #summaryBody progress { display:none; }
+  #tab-summary .panel-footer button { flex:1; padding-inline:6px; }
   .admin-shell { grid-template-columns:100%; grid-template-rows:60px minmax(0,1fr) auto; }
   .admin-topbar { padding:0 12px; gap:6px; }
   .admin-topbar .brand span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }

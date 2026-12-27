@@ -109,7 +109,7 @@
                 <label>日期 <input type="date" id="viewDate" /></label>
                 <label>统计场次 <select id="viewWindow"><option value="">跟随现场</option></select></label>
                 <button type="button" id="refreshBtn" class="small" data-icon="refresh" aria-label="刷新数据"></button>
-                <a class="button small" id="exportDayBtn" data-icon="download" href="#">导出当日 CSV</a>
+                <button type="button" class="small" id="exportDayBtn" data-icon="download">导出明细 CSV</button>
               </div>
               <div class="table-wrap" tabindex="0" role="region" aria-label="当日全部记录">
                 <table aria-label="当日全部记录">
@@ -147,10 +147,21 @@
 
           <section id="tab-members" role="tabpanel" aria-labelledby="tabbtn-members" class="tab-panel hidden">
             <div class="panel-scroll">
-              <h2 class="section-title">成员与请假</h2>
-              <div class="form-card" style="margin-bottom:16px">
+              <div class="card-head">
+                <h2 class="section-title" style="margin:0">成员与请假</h2>
+                <button type="button" class="primary" id="newLeaveBtn">登记请假</button>
+              </div>
+              <section class="form-card" aria-label="请假管理">
+                <div class="toolbar leave-toolbar">
+                  <strong id="leaveCount" aria-live="polite">当日请假</strong>
+                  <label>请假日期 <input type="date" id="leaveDate" /></label>
+                </div>
+                <div id="leaveList"></div>
+              </section>
+              <details class="form-card">
+                <summary>批量导入成员与生成口令</summary>
                 <div class="field-help" style="justify-content:space-between">
-                  <span>批量导入成员</span>
+                  <span>名单格式</span>
                   <span style="display:inline-flex;align-items:center;gap:8px">
                     <span id="importHelpSlot"></span>
                     <button type="button" id="genPassBtn" class="small">生成缺失口令</button>
@@ -164,10 +175,9 @@
                     <span id="importResult" class="muted" aria-live="polite"></span>
                   </div>
                 </form>
-              </div>
+              </details>
               <div class="toolbar">
                 <label class="search-field" data-icon="search"><input type="search" id="memberFilter" aria-label="搜索成员" placeholder="搜索成员" /></label>
-                <label>请假日期 <input type="date" id="leaveDate" /></label>
               </div>
               <div class="table-wrap" tabindex="0" role="region" aria-label="成员列表滚动区">
                 <table aria-label="成员列表">
@@ -181,7 +191,7 @@
 
           <section id="tab-summary" role="tabpanel" aria-labelledby="tabbtn-summary" class="tab-panel hidden">
             <div class="panel-scroll">
-              <h2 class="section-title">出勤统计</h2>
+              <h2 class="section-title">出勤统计 <span id="summaryHelp"></span></h2>
               <div class="toolbar">
                 <button type="button" class="small" data-days="1">今天</button>
                 <button type="button" class="small" data-days="7">近 7 天</button>
@@ -190,16 +200,20 @@
                 <label>结束日期 <input type="date" id="sumTo" /></label>
                 <button type="button" id="sumQueryBtn" class="primary">查询</button>
               </div>
+              <section class="card overview" aria-label="区间汇总" id="summaryOverview" hidden>
+                <dl class="stats" id="summaryStats"></dl>
+              </section>
+              <p id="summaryCaption" role="status" class="muted"></p>
               <div class="table-wrap" tabindex="0" role="region" aria-label="出勤汇总表滚动区">
                 <table aria-label="出勤汇总表">
-                  <thead><tr><th scope="col">姓名</th><th scope="col">应签</th><th scope="col">正常</th><th scope="col">迟到</th><th scope="col">请假</th><th scope="col">缺签</th><th scope="col">出勤率</th></tr></thead>
+                  <thead><tr><th scope="col">姓名 · 明细</th><th scope="col">应签</th><th scope="col">正常</th><th scope="col">迟到</th><th scope="col">请假</th><th scope="col">缺签</th><th scope="col">待签</th><th scope="col">出勤率</th></tr></thead>
                   <tbody id="summaryBody"></tbody>
                 </table>
               </div>
             </div>
             <div class="panel-footer">
-              <button type="button" id="rangeDetailBtn">导出区间明细</button>
-              <button type="button" id="sumExportBtn" class="primary">导出出勤汇总</button>
+              <button type="button" id="rangeDetailBtn" disabled>导出区间明细</button>
+              <button type="button" id="sumExportBtn" class="primary" disabled>导出出勤汇总</button>
             </div>
           </section>
 
@@ -249,7 +263,7 @@
     <nav class="mobile-bottom-nav" aria-label="后台导航">
     <button type="button" data-mtab="live" class="active" data-icon="grid">总览</button>
     <button type="button" data-mtab="windows" data-icon="calendar">规则</button>
-    <button type="button" data-mtab="members" data-icon="users">成员</button>
+    <button type="button" data-mtab="members" data-icon="users">请假</button>
     <button type="button" data-mtab="summary" data-icon="chart">统计</button>
     <button type="button" data-mtab="network" data-icon="shield">网络</button>
     </nav>
@@ -257,5 +271,6 @@
 
   <script src="/assets/ui.js"></script>
   <script src="/assets/admin.js" defer></script>
+  <script src="/assets/reports.js" defer></script>
 </body>
 </html>

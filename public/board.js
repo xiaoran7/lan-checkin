@@ -30,10 +30,10 @@ async function refreshBoard() {
   document.getElementById('boardTitle').textContent = d.siteTitle || '组内签到';
   document.title = `${d.siteTitle || '组内签到'} - 投屏`;
   document.getElementById('signedNum').textContent = d.stats.signedCount;
-  document.getElementById('totalNum').textContent = d.stats.activeCount;
+  document.getElementById('totalNum').textContent = d.stats.expectedCount;
   document.getElementById('leaveBadge').textContent = `请假 ${d.stats.leaveCount} 人`;
   document.getElementById('serverNow').textContent = d.serverNow.slice(11);
-  const pct = d.stats.activeCount ? Math.round((d.stats.signedCount / d.stats.activeCount) * 100) : 0;
+  const pct = d.stats.expectedCount ? Math.round((d.stats.signedCount / d.stats.expectedCount) * 100) : 0;
   document.getElementById('progressInner').style.width = `${pct}%`;
   document.getElementById('boardModeLabel').textContent = d.settings.mode === 'qr' ? '动态扫码签到' : '联网自动签到';
   const status = document.getElementById('boardStatus');

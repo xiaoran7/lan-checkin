@@ -67,27 +67,45 @@ function attendance(store, from, to, now) {
   const records = new Map([...leaves, ...checkins].map(entry => [index(entry), entry]));
   const validLeaves = leaves.filter(entry => records.get(index(entry)) === entry);
   const today = todayStr(now);
-  const windows = [...activities.values()].filter(win => win.date < today || (win.date === today && win.start <= hm(now)));
+  const windows = [...activities.values()].filter(win => win.date < today || (win.date === today && win.start <= hm(now)))
+    .sort((first, second) => first.date.localeCompare(second.date) || first.start.localeCompare(second.start));
+  const temporary = store.getSettings().temporary;
+  for (const win of windows) {
+    win.pending = win.date === today && (win.tempUntil
+      ? win.key === temporary?.key && now.getTime() < win.tempUntil
+      : toMinutes(hm(now)) <= toMinutes(win.end) + win.grace);
+  }
   return { members, checkins, leaves: validLeaves, records, windows, activities };
 }
 
-function summarizeAttendance(report) {
+function summarizeAttendance(report, windowKey) {
   const { members, records, windows } = report;
+  const counts = { normal: 0, late: 0, leave: 0, absent: 0, pending: 0, total: 0 };
+  const overall = { ...counts };
   const totals = new Map(members.map(member => [member.id, {
-    member_id: member.id, name: member.name, normal: 0, late: 0, leave: 0, absent: 0, total: 0
+    member_id: member.id, name: member.name, ...counts
   }]));
   const cells = [];
   for (const win of windows) {
+    if (windowKey && win.key !== windowKey) continue;
     for (const id of win.roster) {
       const row = totals.get(id);
       const entry = records.get([win.date, win.key, id].join('/'));
-      const status = entry?.status || 'absent';
-      row.total++;
-      row[status]++;
-      cells.push({ date: win.date, window_key: win.key, member_id: id, status, ts: entry?.ts, reason: entry?.reason });
+      const status = entry?.status || (win.pending ? 'pending' : 'absent');
+      for (const target of [row, overall]) {
+        if (status !== 'leave') target.total++;
+        target[status]++;
+      }
+      cells.push({ date: win.date, window_key: win.key, label: win.label, start: win.start, member_id: id,
+        name: row.name, status, ts: entry?.ts, reason: entry?.reason, note: entry?.note, ip: entry?.ip, device_code: entry?.device_code });
     }
   }
-  return { perMember: [...totals.values()].filter(row => row.total), cells };
+  const perMember = [...totals.values()].filter(row => row.total || row.leave);
+  for (const row of [...perMember, overall]) {
+    const settled = row.total - row.pending;
+    row.rate = settled ? ((row.normal + row.late) * 100 / settled).toFixed(1) + '%' : '—';
+  }
+  return { overall, perMember, cells };
 }
 
 function progress(report, windowKey) {
@@ -97,7 +115,7 @@ function progress(report, windowKey) {
   const leave = report.leaves.filter(row => row.window_key === windowKey);
   const present = new Set([...signed, ...leave].map(row => row.member_id));
   const stats = {
-    activeCount: roster.length, signedCount: signed.length, leaveCount: leave.length,
+    activeCount: roster.length, expectedCount: roster.length - leave.length, signedCount: signed.length, leaveCount: leave.length,
     unsignedNames: roster.filter(member => !present.has(member.id)).map(member => member.name)
   };
   return { stats, signedNames: signed.map(row => row.name) };

@@ -49,19 +49,19 @@ function switchTab(name) {
   });
   document.querySelectorAll('.mobile-bottom-nav [data-mtab]').forEach((b) => b.classList.toggle('active', b.dataset.mtab === name));
   document.querySelectorAll('.tab-panel').forEach(panel => panel.classList.toggle('hidden', panel.id !== 'tab-' + name));
-  if (name === 'summary' && overview) loadSummary().catch((e) => showAlert(e.message, 'err'));
+  if (name === 'summary' && overview) loadSummary();
   if (name === 'live' && overview) {
     lastRenderedQr = '';
     pollLive();
   }
-  if (name === 'members' && overview) renderMembers();
+  if (name === 'members' && overview) loadOverview().catch(error => showAlert(error.message, 'err'));
   if (name === 'network' && overview) renderRecentIps();
   window.scrollTo(0, 0);
 }
 
 async function fetchOverview() {
   const query = new URLSearchParams({
-    date: document.getElementById('viewDate').value || localToday(),
+    date: document.getElementById(currentTab === 'members' ? 'leaveDate' : 'viewDate').value || localToday(),
     window: document.getElementById('viewWindow').value
   });
   return api('/api/admin/overview?' + query);
@@ -69,14 +69,17 @@ async function fetchOverview() {
 
 async function loadOverview(resetForms = false) {
   const initial = !overview;
-  overview = await fetchOverview();
+  const result = await fetchOverview();
+  const selectedDate = document.getElementById(currentTab === 'members' ? 'leaveDate' : 'viewDate').value || localToday();
+  if (result.date !== selectedDate) return;
+  overview = result;
   document.getElementById('loginMain').classList.add('hidden');
   document.getElementById('adminBody').classList.remove('hidden');
   document.getElementById('pageTitle').textContent = overview.siteTitle;
   document.getElementById('signedAdmin').textContent = overview.adminName;
   if (initial || resetForms) renderForms(initial ? 'all' : currentTab);
-  renderMembers();
-  renderLive();
+  if (currentTab === 'members') renderMembers();
+  if (currentTab === 'live') renderLive();
   renderQr();
   renderRecentIps();
 }
@@ -118,10 +121,10 @@ function renderLive() {
   const focusTitle = document.getElementById('focusTitle');
   focusTitle.classList.toggle('hidden', !o.focus || (o.date === o.serverNow.slice(0, 10) && o.focus.key === o.currentWindow?.key));
   if (o.focus) focusTitle.textContent = '统计场次：' + o.date + ' · ' + o.focus.label + ' ' + o.focus.start;
-  const { signedCount, activeCount } = o.stats;
-  const ratio = activeCount ? (100 * signedCount / activeCount).toFixed(1) + '%' : '0%';
-  document.getElementById('attendanceBar').style.width = ratio;
-  document.getElementById('attendanceRatio').textContent = ratio + '（' + signedCount + ' / ' + activeCount + '）';
+  const { signedCount, activeCount, expectedCount } = o.stats;
+  const ratio = expectedCount ? (100 * signedCount / expectedCount).toFixed(1) + '%' : '';
+  document.getElementById('attendanceBar').style.width = ratio || '0%';
+  document.getElementById('attendanceRatio').textContent = ratio ? `${ratio}（${signedCount} / ${expectedCount}）` : '暂无应签';
   document.getElementById('statMembers').textContent = o.stats.activeCount;
   document.getElementById('statSigned').textContent = o.stats.signedCount;
   document.getElementById('statLeave').textContent = o.stats.leaveCount;
@@ -145,7 +148,6 @@ function renderLive() {
   document.getElementById('customSession').classList.toggle('hidden', temporary);
   updateTempBadge();
 
-  document.getElementById('exportDayBtn').href = `/api/admin/export.csv?date=${encodeURIComponent(o.date)}`;
   const recordKey = JSON.stringify([o.stats, o.checkins, o.leaves, o.focus?.key, picker.value]);
   if (recordKey === lastRecords) return;
   lastRecords = recordKey;
@@ -175,6 +177,8 @@ function renderLive() {
 function statusBadge(status) {
   if (status === 'normal') return '<span class="badge ok">' + UI.icon('tick') + '正常</span>';
   if (status === 'late') return '<span class="badge warn">迟到</span>';
+  if (status === 'absent') return '<span class="badge err">缺签</span>';
+  if (status === 'pending') return '<span class="badge muted">待签</span>';
   return '<span class="badge info">请假</span>';
 }
 
@@ -201,6 +205,7 @@ function renderForms(tab) {
 
 function renderMembers() {
   document.getElementById('leaveDate').value = overview.date;
+  renderLeaves();
   const query = document.getElementById('memberFilter').value.trim();
   const mb = document.getElementById('membersBody');
   mb.innerHTML = '';
@@ -217,7 +222,6 @@ function renderMembers() {
       `<td>${lc ? `${lc} 个时段` : '-'}</td>` +
       `<td><div style="display:flex;gap:6px;flex-wrap:wrap">` +
       `<button type="button" class="small" data-act="leave" data-id="${m.id}">请假</button>` +
-      (lc ? `<button type="button" class="small" data-act="unleave" data-id="${m.id}">撤销</button>` : '') +
       `<button type="button" class="small" data-act="pass" data-id="${m.id}">口令</button>` +
       (m.device_code ? `<button type="button" class="small" data-act="unbind" data-id="${m.id}">解绑</button>` : '') +
       `<button type="button" class="small ${m.active ? 'danger' : ''}" data-act="toggle" data-id="${m.id}">${m.active ? '停用' : '启用'}</button></div></td>`;
@@ -252,25 +256,13 @@ function buildWinRow(w) {
   return div;
 }
 
-async function loadSummary() {
-  const from = document.getElementById('sumFrom').value;
-  const to = document.getElementById('sumTo').value;
-  const d = await api(`/api/admin/summary?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
-  const body = document.getElementById('summaryBody');
-  body.innerHTML = d.perMember.map((m) => {
-    const rate = m.total ? `${(((m.normal + m.late) / m.total) * 100).toFixed(1)}%` : '-';
-    const meter = '<progress max="' + (m.total || 1) + '" value="' + (m.normal + m.late) + '" aria-label="出勤率"></progress>';
-    return `<tr><td><strong>${window.UI.escapeHtml(m.name)}</strong></td><td>${m.total}</td><td>${m.normal}</td><td>${m.late}</td><td>${m.leave}</td><td>${m.absent}</td><td>${meter}${rate}</td></tr>`;
-  }).join('') || '<tr><td colspan="7" class="muted">暂无数据</td></tr>';
-}
-
 async function pollLive() {
   if (!overview || currentTab !== 'live' || document.hidden || liveBusy) return;
   liveBusy = true;
   const previous = overview;
   try {
     const result = await fetchOverview();
-    if (previous !== overview) return;
+    if (previous !== overview || currentTab !== 'live') return;
     overview = result;
     renderQr();
     renderLive();
@@ -337,10 +329,6 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   document.getElementById('alert').onclick = event => event.currentTarget.classList.add('hidden');
   document.getElementById('memberFilter').addEventListener('input', renderMembers);
-  document.getElementById('leaveDate').addEventListener('change', event => {
-    document.getElementById('viewDate').value = event.target.value;
-    document.getElementById('viewDate').dispatchEvent(new Event('change'));
-  });
   document.getElementById('viewDate').addEventListener('change', () => {
     document.getElementById('viewWindow').value = '';
     loadOverview().catch(err => showAlert(err.message, 'err'));
@@ -453,15 +441,10 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!btn || !overview) return;
     const id = Number(btn.dataset.id);
     const member = overview.members.find((m) => m.id === id);
-    const esc = window.UI.escapeHtml;
     try {
       if (btn.dataset.act === 'toggle') {
         await api('/api/admin/members/status', { method: 'POST', body: { id, active: !member.active } });
         await loadOverview();
-      } else if (btn.dataset.act === 'unleave') {
-        await api('/api/admin/leaves/remove', { method: 'POST', body: { memberId: id, date: overview.date, windowKey: 'all' } });
-        await loadOverview();
-        showAlert(`已撤销「${member.name}」当天请假`, 'ok');
       } else if (btn.dataset.act === 'unbind') {
         UI.openModal({
           title: `解绑设备 · ${member.name}`, confirmText: '确认解绑',
@@ -484,37 +467,9 @@ document.addEventListener('DOMContentLoaded', () => {
           }
         });
       } else if (btn.dataset.act === 'leave') {
-        window.UI.openModal({
-          title: `标记请假 - ${member.name}`, confirmText: '确认请假',
-          bodyHtml: `<p class="muted" style="margin-bottom:10px">日期：${esc(overview.date)}</p>` +
-            '<label class="field">请假场次<select id="leaveWindow"><option value="all">全部未签场次</option>' +
-            overview.leaveOptions.map(win => `<option value="${esc(win.key)}">${win.start} · ${esc(win.label)}</option>`).join('') +
-            '</select></label>' +
-            `<label class="field">请假原因（选填）<input id="modalLeaveReason" maxlength="100" placeholder="如外出调研、病假" /></label>`,
-          onConfirm: async (dlg) => {
-            const reason = dlg.querySelector('#modalLeaveReason').value;
-            await api('/api/admin/leaves', { method: 'POST', body: { memberId: id, date: overview.date, windowKey: dlg.querySelector('#leaveWindow').value, reason } });
-            await loadOverview();
-            showAlert(`已标记「${member.name}」请假`, 'ok');
-          }
-        });
+        openLeave(id);
       }
     } catch (err) { showAlert(err.message, 'err'); }
-  });
-
-  document.querySelectorAll('[data-days]').forEach(button => button.addEventListener('click', () => {
-    const start = new Date();
-    start.setDate(start.getDate() - Number(button.dataset.days) + 1);
-    document.getElementById('sumFrom').value = localToday(start);
-    document.getElementById('sumTo').value = localToday();
-    loadSummary().catch(error => showAlert(error.message, 'err'));
-  }));
-  document.getElementById('sumQueryBtn').addEventListener('click', () => loadSummary().catch((e) => showAlert(e.message, 'err')));
-  document.getElementById('sumExportBtn').addEventListener('click', () => {
-    window.location.href = `/api/admin/export-summary.csv?from=${document.getElementById('sumFrom').value}&to=${document.getElementById('sumTo').value}`;
-  });
-  document.getElementById('rangeDetailBtn').addEventListener('click', () => {
-    window.location.href = `/api/admin/export.csv?from=${document.getElementById('sumFrom').value}&to=${document.getElementById('sumTo').value}`;
   });
 
   document.getElementById('saveNetBtn').addEventListener('click', async () => {

@@ -257,7 +257,7 @@ test('联网自动签模式、暂停开关、请假标记与出勤统计导出',
   res = await ctx.call('ww', 'POST', '/api/checkin', {}, { 'x-forwarded-for': '192.168.10.32' });
   assert.equal(res.data.code, 'PAUSED');
 
-  // 标记赵六请假、孙七缺签，汇总与 CSV 包含
+  ctx.setClock('2026-12-25T09:01:00');
   await ctx.call('admin', 'POST', '/api/admin/leaves', { memberId: 2, date: '2026-12-25', windowKey: 'all', reason: '外出调研' });
   res = await ctx.call('admin', 'GET', '/api/admin/summary?from=2026-12-25&to=2026-12-25');
   const wu = res.data.perMember.find((m) => m.name === '王五');
@@ -272,6 +272,53 @@ test('联网自动签模式、暂停开关、请假标记与出勤统计导出',
   assert.ok(res.data.includes('出勤率') && res.data.includes('赵六'));
   res = await ctx.call('admin', 'GET', '/api/admin/export.csv?date=2026-12-25');
   assert.ok(res.data.includes('请假') && res.data.includes('外出调研'));
+});
+
+test('跨日请假、按场撤销、待签转缺签，汇总和明细只统计已开始场次', async context => {
+  const client = await setupServer();
+  context.after(client.close);
+  const admin = (route, body) => client.call('admin', body ? 'POST' : 'GET', '/api/admin/' + route, body);
+  await admin('login', { name: 'admin', password: 'admin-secret' });
+  await admin('members/import', { text: '甲\n乙' });
+  await admin('settings', { mode: 'auto' });
+  const date = '2026-12-25';
+  const to = '2026-12-26';
+  const period = `?from=${date}&to=${to}`;
+  const request = { memberId: 1, date, to, windowKey: 'all', reason: '调研' };
+  assert.equal((await client.call('one', 'POST', '/api/login', { memberId: 1, doCheckin: true })).status, 200);
+  assert.equal((await admin('leaves', request)).data.count, 3);
+  assert.equal((await admin('leaves', { ...request, date: to, to: date })).status, 400);
+  assert.equal((await admin('leaves', { memberId: 1, date, windowKey: 'am' })).status, 400);
+  const slot = { memberId: 1, date: to, windowKey: 'pm' };
+  await admin('leaves/remove', slot);
+  const tomorrow = (await admin('overview?date=' + to)).data.leaves;
+  assert.deepEqual(tomorrow.map(entry => entry.window_key), ['am']);
+  await admin('leaves', { memberId: 1, date, windowKey: 'pm', reason: '=1+2,"备注"' });
+  client.setClock('2026-12-25T09:10:00');
+  const live = (await admin('summary' + period)).data;
+  assert.equal(live.overall.pending, 1);
+  assert.equal(live.overall.absent, 0);
+  assert.equal(live.overall.rate, '100.0%');
+  assert.equal(live.cells.length, 2);
+  assert.match((await admin('export.csv' + period)).data, /乙,上午,待签/);
+  client.setClock('2026-12-25T16:00:00');
+  const summary = (await admin('summary' + period)).data;
+  assert.deepEqual(summary.overall, { normal: 1, late: 0, pending: 0, leave: 1, absent: 2, total: 3, rate: '33.3%' });
+  const csv = (await admin('export-summary.csv' + period)).data.split('\r\n');
+  assert.deepEqual(csv.slice(1), ['甲,1,1,0,1,0,0,100.0%', '乙,2,0,0,0,2,0,0.0%']);
+  const details = (await admin('export.csv' + period)).data;
+  assert.equal(details.split('\r\n').length, 5);
+  assert.match(details, /甲,下午,请假,,,"'=1\+2,""备注"""/);
+  assert.match(details, /乙,下午,缺签/);
+  assert.ok(!details.includes(to));
+  assert.equal((await admin('export.csv?date=' + date + '&window=am')).data.split('\r\n').length, 3);
+  assert.equal((await admin('export.csv?date=' + to)).status, 400);
+  assert.equal((await admin('export-summary.csv?from=&to=' + date)).status, 400);
+  await admin('leaves', { memberId: 2, date, windowKey: 'all' });
+  const allLeave = (await admin('summary')).data.perMember[1];
+  assert.equal(allLeave.total, 0);
+  assert.equal(allLeave.leave, 2);
+  assert.equal(allLeave.rate, '—');
 });
 
 test('浏览器和成员双向锁定，只有管理员可解绑，换机保留首签设备码', async context => {
