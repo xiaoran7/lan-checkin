@@ -7,8 +7,8 @@
 #rulesBtn { flex:none; width:40px; min-height:40px; border-radius:50%; }
 #rulesBtn .icon { width:22px; height:22px; }
 .rules-times { background:var(--primary-soft); color:#16438e; border-radius:12px; padding:10px 14px; }
-.rules-times div { display:flex; justify-content:space-between; gap:10px; padding:4px 0; font-size:14px; }
-.rules-times span { flex:none; font-variant-numeric:tabular-nums; }
+.rules-times div { display:flex; flex-wrap:wrap; justify-content:space-between; gap:2px 10px; padding:4px 0; font-size:14px; }
+.rules-times span { font-variant-numeric:tabular-nums; }
 .rules-copy h3 { margin:15px 0 4px; }
 .rules-copy p { font-size:14px; line-height:1.65; color:var(--text-secondary); }
 .m-page { padding:0 14px 24px; }

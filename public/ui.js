@@ -40,48 +40,64 @@ function escapeHtml(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
-function helpIcon(text, align = 'left') {
+function helpIcon(text) {
   const id = 'hp-' + Math.random().toString(36).slice(2, 8);
   return `<span class="help-wrap">` +
     `<button type="button" class="icon-btn" aria-label="查看说明" aria-expanded="false" aria-controls="${id}">${icon('help')}</button>` +
-    `<div class="help-popover hidden" id="${id}" role="tooltip" ${align === 'right' ? 'align="right"' : ''}>${escapeHtml(text)}</div>` +
+    `<span class="help-popover hidden" id="${id}" role="tooltip">${escapeHtml(text)}</span>` +
     `</span>`;
 }
 
-// Delegate help icon popovers (click + Escape + outside click); stays mounted next to trigger (no teleport)
-document.addEventListener('click', (e) => {
-  const btn = e.target.closest('.help-wrap > button');
-  document.querySelectorAll('.help-popover:not(.hidden)').forEach((pop) => {
-    const owner = pop.parentElement.querySelector('button');
-    if (!btn || btn !== owner) {
-      pop.classList.add('hidden');
-      owner.setAttribute('aria-expanded', 'false');
-    }
-  });
-  if (btn) {
-    const pop = btn.parentElement.querySelector('.help-popover');
-    const willShow = pop.classList.contains('hidden');
-    pop.classList.toggle('hidden', !willShow);
-    btn.setAttribute('aria-expanded', String(willShow));
-    if (willShow) {
-      pop.style.transform = '';
-      const bounds = pop.getBoundingClientRect();
-      const area = btn.closest('.panel-scroll')?.getBoundingClientRect();
-      const shift = Math.max((area?.left || 0) + 12 - bounds.left, Math.min(0, (area?.right || innerWidth) - 20 - bounds.right));
-      const above = bounds.bottom > (area?.bottom || innerHeight) && bounds.top > bounds.height + 50;
-      pop.style.transform = 'translate(' + shift + 'px,' + (above ? -bounds.height - btn.offsetHeight - 16 : 0) + 'px)';
-    }
+function positionHelp(pop) {
+  const anchor = pop.parentElement.getBoundingClientRect();
+  const panel = pop.closest('.panel-scroll');
+  const area = panel?.getBoundingClientRect();
+  const view = window.visualViewport;
+  const left = Math.max(area?.left ?? 0, view?.offsetLeft ?? 0) + 12;
+  const right = Math.min(panel ? area.left + panel.clientWidth : document.documentElement.clientWidth, view ? view.offsetLeft + view.width : innerWidth) - 12;
+  const width = Math.min(280, right - left);
+  const above = anchor.top - Math.max(area?.top ?? 0, view?.offsetTop ?? 0) - 16;
+  const below = Math.min(area?.bottom ?? innerHeight, view ? view.offsetTop + view.height : innerHeight) - anchor.bottom - 16;
+  pop.style.width = `${width}px`;
+  pop.style.left = `${Math.max(left, Math.min(anchor.left, right - width)) - anchor.left}px`;
+  pop.classList.remove('hidden');
+  const flip = above > below || (pop.closest('.device-info') && above >= pop.scrollHeight);
+  pop.classList.toggle('above', flip);
+  pop.style.maxHeight = `${flip ? above : below}px`;
+  pop.scrollTop = 0;
+}
+
+function closeHelp() {
+  const pop = document.querySelector('.help-popover:not(.hidden)');
+  if (!pop) return;
+  pop.classList.add('hidden');
+  const button = pop.previousElementSibling;
+  button.setAttribute('aria-expanded', 'false');
+  return button;
+}
+
+document.addEventListener('click', event => {
+  if (event.target.closest('.help-popover')) {
+    event.preventDefault();
+    return;
   }
+  const button = event.target.closest('.help-wrap > button');
+  const previous = closeHelp();
+  if (!button || button === previous) return;
+  button.setAttribute('aria-expanded', 'true');
+  positionHelp(button.nextElementSibling);
 });
 
+function repositionHelp() {
+  const pop = document.querySelector('.help-popover:not(.hidden)');
+  if (pop) positionHelp(pop);
+}
+
+window.addEventListener('resize', repositionHelp);
+window.visualViewport?.addEventListener('resize', repositionHelp);
+
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
-  document.querySelectorAll('.help-popover:not(.hidden)').forEach((pop) => {
-    pop.classList.add('hidden');
-    const btn = pop.parentElement.querySelector('button');
-    btn.setAttribute('aria-expanded', 'false');
-    btn.focus();
-  });
+  if (e.key === 'Escape') closeHelp()?.focus();
 });
 
 // Accessible modal dialog with focus trap & return focus to trigger

@@ -75,11 +75,14 @@ input[type=checkbox] { width:18px; height:18px; accent-color:var(--primary); mar
 .sr-only { position:absolute; width:1px; height:1px; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .icon-btn { min-height:26px; width:26px; padding:2px; border:0; background:transparent; }
 .help-wrap { display:inline-flex; position:relative; vertical-align:middle; }
-.help-popover { position:absolute; z-index:5; top:calc(100% + 8px); left:0; width:min(266px,74vw); padding:12px 14px; background:#11213d; color:#fff; border-radius:10px; font-size:14px; font-weight:400; box-shadow:0 8px 26px #10224d26; }
+.help-popover { position:absolute; z-index:5; top:calc(100% + 8px); overflow:auto; overscroll-behavior:contain; padding:12px 14px; background:#11213d; color:#fff; border-radius:10px; font-size:14px; font-weight:400; line-height:1.55; text-align:left; white-space:normal; cursor:auto; box-shadow:0 8px 26px #10224d26; }
+.help-popover.above { top:auto; bottom:calc(100% + 8px); }
 .modal-open { overflow:hidden; }
 dialog.modal { margin:auto; padding:0; border:none; border-radius:18px; width:min(460px,calc(100% - 28px)); max-height:90dvh; overscroll-behavior:contain; color:var(--ink); }
 dialog.modal::backdrop { background:#05152e66; backdrop-filter:blur(3px); }
 .modal-body { padding:24px; }
+#uiModal .modal-body { display:flex; flex-direction:column; max-height:inherit; }
+#uiModal .modal-content { overflow:auto; overscroll-behavior:contain; }
 .modal-actions { display:flex; gap:10px; justify-content:flex-end; margin-top:20px; }
 .code-box { white-space:pre-wrap; background:var(--surface-subtle); padding:14px; border-radius:8px; font-family:monospace; max-height:45vh; overflow:auto; }
 .qr-frame { position:relative; display:inline-grid; border-radius:14px; background:white; padding:5px; max-width:100%; }
@@ -91,6 +94,9 @@ dialog.modal::backdrop { background:#05152e66; backdrop-filter:blur(3px); }
 .search-field .icon { position:absolute; left:13px; top:50%; transform:translateY(-50%); pointer-events:none; color:var(--text-secondary); }
 .search-field input[type=search] { padding-left:41px; background:#f8faff; }
 @media(max-width:767px) {
+  .help-wrap .icon-btn { width:36px; min-height:36px; }
+  .modal-body { padding:16px; }
+  .modal-actions { margin-top:14px; }
   .card,.step-card,.form-card { padding:16px; }
   input:not([type=checkbox],[type=radio]),textarea,select { font-size:16px; }
   .brand { gap:8px; font-size:20px; }
