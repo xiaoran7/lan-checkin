@@ -14,7 +14,7 @@ function closeMinute(win) {
 function validateWindows(list) {
   if (!Array.isArray(list) || list.length < 1 || list.length > 12) return '签到时段数量须为 1–12 个';
   if (list.some(win => win.kind) && (list.length !== 2 || list[0].kind !== 'in' || list[1].kind !== 'out' || list[0].start >= list[1].start)) {
-    return '每日签到签退须按顺序设置两个时段，先签到后签退';
+    return '请设置两个时段：第一行是签到时段，第二行是签退时段';
   }
   const keys = new Set();
   const re = /^([01]\d|2[0-3]):[0-5]\d$/;

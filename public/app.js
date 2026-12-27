@@ -57,18 +57,15 @@ function showRules() {
       <h3>怎么签到？</h3>
       <p>${wifi}${method}${data?.mode === 'pass' ? '没有口令请联系管理员。' : '首次打卡请选择自己的姓名，按提示输入个人口令并确认。'}公共电脑不要勾选“记住我”。</p>
       ${paired ? `<h3>怎么签退？</h3>
-      <p>按本人排班签到、签退各一次。签到满 30 分钟后，在签退时段手动确认。${windows.some(win => win.eveningClass) ? '晚课班按管理员排班执行。' : ''}时段按服务器时间，到点截止。</p>` : ''}
+      <p>签到和签退独立记录，每天各一次。漏签也能在本人签退时段手动签退，不会补记签到。${windows.some(win => win.eveningClass) ? '晚课班按管理员排班执行。' : ''}时段按服务器时间，到点截止。</p>` : ''}
       <h3>手机和电脑能换着用吗？</h3>
-      <p>手机、电脑都可以。当天一个浏览器只能给一人打卡，${paired ? '签退请用签到时的浏览器。' : '请勿中途切换浏览器。'}当天换机需管理员解绑。次日 00:00 后可换设备，先用新设备签到即可。</p>
+      <p>手机、电脑都可以。当天一个浏览器只能给一人打卡，${paired ? '已签到的请用原浏览器签退。' : '请勿中途切换浏览器。'}当天换机需管理员解绑。次日 00:00 后可换设备，先用新设备签到即可。</p>
     </div>`
   });
 }
 
-const missingArrival = '今天没有签到记录，无法签退。若已签到，请联系管理员核对场次。';
-
 function failureReason(error) {
   if (error instanceof TypeError || error instanceof SyntaxError) return '暂时无法确认打卡结果。请检查网络，刷新查看今日记录后再决定是否重试。';
-  if (error.code === 'NEED_CHECKIN') return missingArrival;
   if (error.code === 'OUTSIDE_WINDOW') return '当前不在你的打卡时段，请查看今日时段或联系管理员核对排班。';
   if (error.code === 'NEED_LOGIN') return '登录已失效，请刷新页面，重新选择姓名并输入个人口令。';
   if (error.status === 401) return '姓名或个人口令有误，请核对后重试。没有口令请联系管理员。';
@@ -88,7 +85,7 @@ async function api(path, options = {}) {
 }
 
 function canSignNow(d) {
-  return d.openEnabled && d.networkOk && d.currentWindow && !d.checkoutBlock && (d.mode === 'auto' || d.mode === 'pass' || d.qrValid);
+  return d.openEnabled && d.networkOk && d.currentWindow && (d.mode === 'auto' || d.mode === 'pass' || d.qrValid);
 }
 
 function renderMemberGrid() {
@@ -127,7 +124,7 @@ function render() {
   const selected = d.memberOptions.find(person => String(person.id) === selectedMemberId);
   const passMode = d.mode === 'pass';
   const checkout = (selected?.kind || d.currentWindow?.kind) === 'out';
-  const action = checkout ? '签退' : d.currentWindow?.mixed && !selected ? '打卡' : '签到';
+  const action = checkout ? '签退' : d.currentWindow?.mixed && !d.currentWindow.kind && !selected ? '打卡' : '签到';
   document.getElementById('modeLabel').textContent = passMode ? '联网口令' + action : d.mode === 'qr' ? '动态扫码' + action : checkout ? '手动签退' : '联网自动签到';
   document.getElementById('cameraTitle').textContent = `对准现场${action}码`;
 
@@ -149,7 +146,7 @@ function render() {
   mode.textContent = passMode ? '口令验证 · 免扫码' : d.mode === 'qr' ? '扫码验证通过' : '联网模式 · 无需扫码';
   if (!ready || d.member) formError('');
   if (!ready || !d.member) formError('', 'signErr');
-  scanner.show(Boolean(d.networkOk && d.openEnabled && d.currentWindow && d.mode === 'qr' && !d.checkoutBlock && !ready && !myCur));
+  scanner.show(Boolean(d.networkOk && d.openEnabled && d.currentWindow && d.mode === 'qr' && !ready && !myCur));
   document.getElementById('networkGuide').classList.toggle('hidden', d.networkOk || Boolean(myCur));
   let state = 'waiting';
   let iconName = 'clock';
@@ -172,9 +169,6 @@ function render() {
     const next = d.windows.filter(win => win.start > d.serverTime.slice(11)).sort((first, second) => first.start.localeCompare(second.start))[0];
     title = '暂未开放';
     sub = next ? `${next.start} 开始${next.kind ? next.label : '签到'}` : '今日暂无后续时段';
-  } else if (d.checkoutBlock) {
-    title = d.needsCheckin ? '无法签退' : '暂不能签退';
-    sub = d.needsCheckin ? missingArrival : d.checkoutBlock;
   } else if (!ready) {
     iconName = 'qr';
     title = checkout ? '请扫描签退码' : d.currentWindow.eveningClass ? '请扫码晚课签到' : '请扫描现场码';

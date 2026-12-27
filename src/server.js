@@ -29,14 +29,6 @@ function activeWindow(windows, now) {
   return windows.find((w) => toMinutes(w.start) <= cur && cur < closeMinute(w)) || null;
 }
 
-function checkoutGate(settings, records, now) {
-  const arrival = records.find(row => row.window_key === settings.windows[0].key);
-  if (!arrival) return { code: 'NEED_CHECKIN', error: '今天没有签到记录，无法签退' };
-  const earliest = new Date(Date.parse(arrival.ts) + 30 * 60000);
-  if (now < earliest) return { code: 'TOO_EARLY', error: `签到满 30 分钟才能签退，最早 ${earliest.toTimeString().slice(0, 8)}` };
-  return null;
-}
-
 function liveSchedule(store, settings, now) {
   const date = todayStr(now);
   const temporary = settings.temporary?.tempUntil > now.getTime() ? settings.temporary : null;
@@ -52,6 +44,7 @@ function liveSchedule(store, settings, now) {
   const keys = open.map(win => win.key);
   const current = open.length === 2 ? {
     key: keys.join('+'), keys, mixed: true, label: open.map(win => win.label).join(' · '),
+    kind: regular.kind === evening.kind ? regular.kind : undefined,
     start: regular.start > evening.start ? regular.start : evening.start,
     end: regular.end < evening.end ? regular.end : evening.end, grace: 0
   } : open[0] || null;
@@ -195,10 +188,6 @@ function createApp(options = {}) {
       return send(res, 400, { ok: false, error: '请扫描现场最新二维码', code: 'NEED_QR' });
     }
     const date = todayStr(now);
-    if (win.kind === 'out') {
-      const gate = checkoutGate(settings, store.getMemberCheckinsForDate(member.id, date), now);
-      if (gate) return send(res, 409, { ok: false, ...gate });
-    }
     const token = bind ? randomBytes(24).toString('hex') : cookies.device_token;
     const remember = bind && body.remember === true;
     const inserted = store.recordCheckin(member.id, token, date, win.key, ip, body.note, remember);
@@ -284,7 +273,6 @@ function createApp(options = {}) {
           autoSigned = { name: member.name, window: currentWindow.label, already };
         }
         const myCheckins = member ? store.getMemberCheckinsForDate(member.id, todayStr(now)) : [];
-        const gate = member && currentWindow?.kind === 'out' ? checkoutGate(settings, myCheckins, now) : null;
         if (member) {
           for (const activity of store.dayActivities(todayStr(now))) {
             if (activity.key !== currentWindow?.key && !windows.some(win => win.key === activity.key) &&
@@ -299,7 +287,7 @@ function createApp(options = {}) {
           serverTime: `${todayStr(now)} ${hhmm(now)}`, nowMs: now.getTime(), date: todayStr(now),
           windows: currentWindow?.tempUntil ? [currentWindow, ...windows] : windows,
           currentWindow, currentPhase: currentWindow ? windowPhase(currentWindow, now) : null, closesAt,
-          member, autoSigned, needsCheckin: gate?.code === 'NEED_CHECKIN', checkoutBlock: gate?.error,
+          member, autoSigned,
           targetWifiSsid: settings.targetWifiSsid,
           passExpiresAt, qrFromPass: Boolean(passValid && !qrResult.ok), qrValid: granted, qrError: granted ? null : qrResult.reason,
           memberOptions: granted && !member ? eff.options() : [],

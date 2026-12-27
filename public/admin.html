@@ -142,7 +142,7 @@
               <div class="form-card">
                 <div class="win-editor-block">
                   <div class="field-help">签到时段与迟到宽限 <span id="graceHelpSlot"></span></div>
-                  <label class="switch-line"><input type="checkbox" id="pairedInput" />每日一次签到、一次签退（无宽限）</label>
+                  <label class="switch-line"><input type="checkbox" id="pairedInput" />每日签到、签退各一次（独立记录，无宽限）</label>
                   <div id="windowsEditor"></div>
                   <button type="button" id="addWinBtn" class="small">+ 增加时段</button>
                 </div>
@@ -160,7 +160,7 @@
               <section class="form-card">
                 <div class="class-times">
                   <strong>晚课班</strong><span>签到 20:40–21:15</span><span>签退 21:30–22:00</span>
-                  <span class="muted">签到满 30 分钟才能签退</span>
+                  <span class="muted">漏签也可签退，不补记签到</span>
                 </div>
                 <p id="classNotice" class="banner warn" hidden>请先在「时间与规则」启用每日一次签到、一次签退。</p>
                 <div class="class-filters">

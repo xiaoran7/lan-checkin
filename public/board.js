@@ -35,7 +35,7 @@ async function refreshBoard() {
   document.getElementById('serverNow').textContent = d.serverNow.slice(11);
   const pct = d.stats.expectedCount ? Math.round((d.stats.signedCount / d.stats.expectedCount) * 100) : 0;
   document.getElementById('progressInner').style.width = `${pct}%`;
-  const action = d.currentWindow?.mixed ? '打卡' : d.currentWindow?.kind === 'out' ? '签退' : '签到';
+  const action = d.currentWindow?.kind === 'out' ? '签退' : d.currentWindow?.mixed && !d.currentWindow.kind ? '打卡' : '签到';
   const method = dynamic ? '动态扫码' + action : d.settings.mode === 'pass' ? '联网口令' + action
     : action === '签到' ? '联网自动签到' : '联网确认' + action;
   document.querySelectorAll('[data-action]').forEach(label => { label.textContent = action; });
