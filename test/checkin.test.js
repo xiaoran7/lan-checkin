@@ -543,7 +543,14 @@ test('独立管理员只修改自己密码，不能以签到口令进入后台',
   assert.equal((await login('管理甲', password)).status, 200);
   assert.equal((await login('admin', 'admin-secret')).status, 200);
   const next = crypto.randomUUID();
-  await client.call('管理甲', 'POST', '/api/admin/settings', { newAdminPass: next, adminName: 'admin' });
+  const change = confirmAdminPass => client.call('管理甲', 'POST', '/api/admin/settings', {
+    newAdminPass: next, confirmAdminPass, adminName: 'admin'
+  });
+  assert.equal((await change()).status, 400);
+  assert.equal((await change(next + 'x')).status, 400);
+  assert.equal((await client.call('管理甲', 'GET', '/api/admin/overview')).status, 200);
+  assert.ok(store.verifyAdminPass('管理甲', password));
+  assert.equal((await change(next)).status, 200);
   assert.equal((await client.call('管理甲', 'GET', '/api/admin/overview')).status, 401);
   assert.equal((await client.call('admin', 'GET', '/api/admin/overview')).data.adminName, 'admin');
   assert.equal((await login('管理甲', password)).status, 401);

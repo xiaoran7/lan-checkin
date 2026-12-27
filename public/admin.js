@@ -496,9 +496,33 @@ document.addEventListener('DOMContentLoaded', () => {
     } catch (err) { showAlert(err.message, 'err'); }
   });
 
+  document.getElementById('changeAdminPass').addEventListener('click', () => {
+    UI.openModal({
+      title: `修改管理密码 · ${overview.adminName}`, confirmText: '确认修改并重新登录',
+      bodyHtml: `<label class="field">新密码<input id="newAdminPass" type="password" autocomplete="new-password" placeholder="至少 12 位" required></label>
+        <label class="field">确认新密码<input id="confirmAdminPass" type="password" autocomplete="new-password" placeholder="再次输入新密码" required></label>
+        <label class="switch-line"><input id="showAdminPass" type="checkbox">显示两次输入的密码</label>`,
+      onConfirm: async () => {
+        const newAdminPass = document.getElementById('newAdminPass').value;
+        const confirmAdminPass = document.getElementById('confirmAdminPass').value;
+        if (newAdminPass.trim().length < 12) throw new Error('管理密码至少 12 位');
+        if (newAdminPass !== confirmAdminPass) throw new Error('两次输入的密码不一致，请重新确认');
+        await api('/api/admin/settings', { method: 'POST', body: { newAdminPass, confirmAdminPass } });
+        window.location.replace('/admin');
+      }
+    });
+    const dialog = document.getElementById('uiModal');
+    const inputs = dialog.querySelectorAll('input[autocomplete="new-password"]');
+    document.getElementById('showAdminPass').onchange = event => {
+      for (const input of inputs) input.type = event.target.checked ? 'text' : 'password';
+    };
+    dialog.addEventListener('close', () => {
+      for (const input of inputs) input.value = '';
+    }, { once: true });
+  });
+
   document.getElementById('saveNetBtn').addEventListener('click', async () => {
     const allowedCidrs = document.getElementById('cidrInput').value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    const newPass = document.getElementById('newAdminPass').value;
     try {
       await api('/api/admin/settings', {
         method: 'POST',
@@ -508,11 +532,9 @@ document.addEventListener('DOMContentLoaded', () => {
           requireLanIp: document.getElementById('requireLanIpInput').checked,
           qrTtlSec: Number(document.getElementById('qrTtlInput').value),
           passTtlSec: Number(document.getElementById('passTtlInput').value) * 60,
-          requirePersonalPass: document.getElementById('requirePassInput').checked,
-          newAdminPass: newPass || undefined
+          requirePersonalPass: document.getElementById('requirePassInput').checked
         }
       });
-      if (newPass) return window.location.replace('/admin');
       await loadOverview(true);
       showAlert('网络与安全设置已保存', 'ok');
     } catch (err) { showAlert(err.message, 'err'); }

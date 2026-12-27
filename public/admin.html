@@ -275,7 +275,10 @@
                     <input type="number" id="passTtlInput" min="1" max="60" required />
                   </div>
                 </div>
-                <label class="field">修改我的管理密码 · <span id="signedAdmin"></span><input id="newAdminPass" type="password" autocomplete="new-password" placeholder="至少 12 位，不改请留空" /></label>
+                <div class="card-head">
+                  <span>当前管理员 · <strong id="signedAdmin"></strong></span>
+                  <button type="button" class="small" id="changeAdminPass">修改密码</button>
+                </div>
                 <label class="switch-line"><input type="checkbox" id="requirePassInput" />强制个人口令<span id="personalPassHelp"></span></label>
               </div>
             </div>

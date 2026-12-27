@@ -40,6 +40,12 @@ function hm(date) {
 }
 
 function saveSettings(store, body, now, adminName) {
+  if (body.newAdminPass !== undefined || body.confirmAdminPass !== undefined) {
+    if (typeof body.newAdminPass !== 'string' || body.newAdminPass !== body.confirmAdminPass) {
+      throw new Error('两次输入的密码不一致，请重新确认');
+    }
+    return store.transaction(() => store.setAdminPass(adminName, body.newAdminPass));
+  }
   const settings = store.getSettings();
   const updates = {};
   if (body.allowedCidrs !== undefined) {
@@ -119,7 +125,6 @@ function saveSettings(store, body, now, adminName) {
       store.db.exec('DELETE FROM device_tokens');
     }
     if (rotate) store.bumpQrGen();
-    if (body.newAdminPass) store.setAdminPass(adminName, String(body.newAdminPass));
   });
 }
 
