@@ -23,6 +23,7 @@ function hashToken(token) {
 
 function openDb(filePath, nowFn = () => new Date()) {
   const db = new DatabaseSync(filePath);
+  const deviceCutoff = () => new Date(nowFn().getTime() - 180 * 86400000).toISOString();
   db.exec(`
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -107,6 +108,16 @@ function openDb(filePath, nowFn = () => new Date()) {
       ALTER TABLE admin_sessions ADD COLUMN admin_name TEXT REFERENCES admins(name) ON DELETE CASCADE;
     `));
   }
+  if (!db.prepare('PRAGMA table_info(device_tokens)').all().some(column => column.name === 'bound_on')) {
+    transaction(() => {
+      db.exec(`ALTER TABLE device_tokens ADD COLUMN bound_on TEXT;
+        ALTER TABLE device_tokens ADD COLUMN remembered INTEGER NOT NULL DEFAULT 1`);
+      const today = todayStr(nowFn());
+      db.prepare(`UPDATE device_tokens SET bound_on = ?
+        WHERE created_at > ? AND member_id IN (SELECT member_id FROM checkins WHERE date = ?)`)
+        .run(today, deviceCutoff(), today);
+    });
+  }
   if (db.prepare("SELECT 1 FROM meta WHERE key = 'admin_pass_hash'").get()) {
     transaction(() => db.exec(`
       INSERT INTO admins SELECT 'admin', value FROM meta WHERE key = 'admin_pass_hash';
@@ -165,8 +176,6 @@ function openDb(filePath, nowFn = () => new Date()) {
   function revokeMember(id) {
     db.prepare('DELETE FROM device_tokens WHERE member_id = ?').run(id);
   }
-
-  const deviceCutoff = () => new Date(nowFn().getTime() - 180 * 86400000).toISOString();
 
   if (!db.prepare('SELECT 1 FROM plans LIMIT 1').get()) {
     transaction(() => {
@@ -266,23 +275,33 @@ function openDb(filePath, nowFn = () => new Date()) {
     getMemberById: (id) => db.prepare('SELECT * FROM members WHERE id = ?').get(Number(id)),
     listActiveMemberOptions: () => db.prepare("SELECT id, name, CASE WHEN pass_hash != '' THEN 1 ELSE 0 END AS need_pass FROM members WHERE active = 1 ORDER BY id").all(),
     listMembers: () => db.prepare(`SELECT m.id, m.name, m.active, m.created_at, m.pass_hash != '' AS has_pass,
-        upper(substr(d.token_hash, 1, 12)) AS device_code FROM members m
-        LEFT JOIN device_tokens d ON d.member_id = m.id AND d.created_at > ? ORDER BY m.id`).all(deviceCutoff()),
+        upper(substr(d.token_hash, 1, 12)) AS device_code, d.bound_on AS device_date FROM members m
+        LEFT JOIN device_tokens d ON d.member_id = m.id AND (d.bound_on = ? OR (d.remembered = 1 AND d.created_at > ?))
+        ORDER BY m.id`).all(todayStr(nowFn()), deviceCutoff()),
     unbindDevice: revokeMember,
+    forgetDevice(token) {
+      db.prepare('UPDATE device_tokens SET remembered = 0 WHERE token_hash = ?').run(hashToken(token));
+    },
     getMemberByDeviceToken(token) {
       if (!token) return null;
-      return db.prepare(`SELECT m.id, m.name, upper(substr(d.token_hash, 1, 12)) AS device_code
+      return db.prepare(`SELECT m.id, m.name, upper(substr(d.token_hash, 1, 12)) AS device_code,
+        d.bound_on AS device_date, d.remembered
         FROM device_tokens d JOIN members m ON m.id = d.member_id
-        WHERE d.token_hash = ? AND m.active = 1 AND d.created_at > ?`).get(hashToken(token), deviceCutoff()) || null;
+        WHERE d.token_hash = ? AND m.active = 1 AND (d.bound_on = ? OR (d.remembered = 1 AND d.created_at > ?))`)
+        .get(hashToken(token), todayStr(nowFn()), deviceCutoff()) || null;
     },
-    recordCheckin(memberId, token, date, windowKey, ip, note = '') {
+    recordCheckin(memberId, token, date, windowKey, ip, note = '', remember = false) {
       const digest = hashToken(token);
       const nowIso = nowFn().toISOString();
       return transaction(() => {
-        db.prepare('DELETE FROM device_tokens WHERE created_at <= ?').run(deviceCutoff());
-        db.prepare('INSERT OR IGNORE INTO device_tokens VALUES (?, ?, ?)').run(digest, memberId, nowIso);
-        if (!db.prepare('SELECT 1 FROM device_tokens WHERE token_hash = ? AND member_id = ?').get(digest, memberId)) {
-          return null;
+        const binding = db.prepare('SELECT token_hash, bound_on FROM device_tokens WHERE member_id = ?').get(memberId);
+        if (binding?.token_hash === digest) {
+          if (binding.bound_on !== date) db.prepare('UPDATE device_tokens SET bound_on = ? WHERE member_id = ?').run(date, memberId);
+        } else {
+          if (binding?.bound_on === date) return null;
+          if (binding) revokeMember(memberId);
+          db.prepare(`INSERT INTO device_tokens(token_hash, member_id, created_at, bound_on, remembered)
+            VALUES (?, ?, ?, ?, ?)`).run(digest, memberId, nowIso, date, Number(remember));
         }
         const inserted = db.prepare(`INSERT INTO checkins(member_id, date, window_key, ip, ts, note, device_code)
           VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(member_id, date, window_key) DO NOTHING`)

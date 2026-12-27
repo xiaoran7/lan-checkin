@@ -19,6 +19,8 @@
 .step-card { margin:0 0 14px; }
 .device-info { text-align:right; font-size:13px; color:var(--text-secondary); }
 .device-info code { color:var(--ink); letter-spacing:.04em; }
+.remember-line { margin:14px 0; font-size:14px; }
+#forgetDevice { margin-top:12px; }
 #preview { display:block; margin:14px 0; width:100%; aspect-ratio:1; max-height:50dvh; object-fit:contain; background:#101827; border-radius:12px; }
 #scanHint { line-height:1.6; }
 #scanBtn:not([hidden]) + #scanHint { margin-top:10px; }

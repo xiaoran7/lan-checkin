@@ -173,7 +173,7 @@ test('每日一进一出：准点关闭、分场扫码、先签到后签退、�
   assert.equal((await status()).closesAt, Date.parse('2026-12-25T20:00:00'));
   const first = await qr();
   assert.equal((await status('?k=' + encodeURIComponent(first))).qrValid, true);
-  const arrival = await client.call('phone', 'POST', '/api/login', { memberId: 1, doCheckin: true });
+  const arrival = await client.call('phone', 'POST', '/api/login', { memberId: 1, doCheckin: true, remember: true });
   assert.equal(arrival.data.message, '签到成功');
   client.setClock('2026-12-25T19:59:59');
   assert.equal((await submit(await qr())).data.myCheckins[0].ts, arrival.data.myCheckins[0].ts);
@@ -320,7 +320,7 @@ test('全员晚课时只开放晚课时段，联网自动签到仍须手动签�
   assert.equal((await client.call('admin', 'GET', '/api/qr-info')).data.available, false);
   client.setClock('2026-12-25T20:40:00');
   assert.equal((await status()).currentWindow.label, '晚课签到');
-  assert.equal((await client.call('phone', 'POST', '/api/login', { memberId: 1, doCheckin: true })).status, 200);
+  assert.equal((await client.call('phone', 'POST', '/api/login', { memberId: 1, doCheckin: true, remember: true })).status, 200);
   client.setClock('2026-12-25T21:20:00');
   assert.equal((await status()).currentWindow, null);
   client.setClock('2026-12-25T21:30:00');
@@ -420,7 +420,7 @@ test('联网自动签模式、暂停开关、请假标记与出勤统计导出',
   });
 
   // 王五绑定设备
-  let res = await ctx.call('ww', 'POST', '/api/login', { memberId: 1, doCheckin: true }, { 'x-forwarded-for': '192.168.10.31' });
+  let res = await ctx.call('ww', 'POST', '/api/login', { memberId: 1, doCheckin: true, remember: true }, { 'x-forwarded-for': '192.168.10.31' });
   const devCookie = res.headers.getSetCookie().find((c) => c.startsWith('device_token=')).split(';')[0];
   ctx.setClock('2026-12-26T08:20:00');
   // 仅设备 Cookie 在组内网打开页面自动签
@@ -529,6 +529,94 @@ test('浏览器和成员双向锁定，只有管理员可解绑，换机保留�
   assert.equal(report.checkins[0].device_code, code);
   assert.notEqual(report.members[0].device_code, code);
   assert.equal(report.members[1].device_code, null);
+});
+
+test('旧库升级保留免登录，只锁定今天已打卡的浏览器，重启后继续生效', async context => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lan-checkin-upgrade-'));
+  const options = { dbPath: path.join(dir, 'test.db'), adminPass: crypto.randomUUID(), nowFn: () => new Date('2026-12-26T19:30:00') };
+  const { openDb } = require('../src/db');
+  let store = openDb(options.dbPath, options.nowFn);
+  context.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  store.importMembers('甲\n乙');
+  const yesterday = crypto.randomUUID();
+  const today = crypto.randomUUID();
+  store.recordCheckin(1, yesterday, '2026-12-25', 'pm', '127.0.0.1');
+  store.recordCheckin(2, today, '2026-12-26', 'pm', '127.0.0.1');
+  const before = store.listCheckins({ from: '2026-12-25', to: '2026-12-26' });
+  store.db.exec('ALTER TABLE device_tokens DROP COLUMN bound_on; ALTER TABLE device_tokens DROP COLUMN remembered');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    store.close();
+    store = openDb(options.dbPath, options.nowFn);
+    assert.equal(store.getMemberByDeviceToken(yesterday).device_date, null);
+    assert.equal(store.getMemberByDeviceToken(today).device_date, '2026-12-26');
+    assert.equal(store.recordCheckin(2, crypto.randomUUID(), '2026-12-26', 'pm', '127.0.0.1'), null);
+    assert.deepEqual(store.listCheckins({ from: '2026-12-25', to: '2026-12-26' }), before);
+  }
+  assert.equal(store.recordCheckin(1, crypto.randomUUID(), '2026-12-26', 'pm', '127.0.0.1'), true);
+  assert.equal(store.getMemberByDeviceToken(yesterday), null);
+});
+
+test('按天锁定：次日换机后旧凭证失效，新浏览器签退，公共电脑零点释放', async context => {
+  const { client, admin } = await classFixture(context);
+  await admin('settings', { mode: 'auto' });
+  const status = async who => (await client.call(who, 'GET', '/api/status')).data;
+  const login = (who, memberId, remember = false) => client.call(who, 'POST', '/api/login', { memberId, remember, doCheckin: true });
+  const submit = who => client.call(who, 'POST', '/api/checkin');
+  client.setClock('2026-12-25T19:00:00');
+  assert.equal((await login('phone', 1, true)).status, 200);
+  const first = (await status('phone')).member;
+  assert.equal(first.device_date, '2026-12-25');
+  assert.equal((await login('computer', 1)).data.code, 'MEMBER_BOUND');
+  assert.equal((await login('phone', 2)).data.code, 'DEVICE_BOUND');
+  client.setClock('2026-12-25T21:00:00');
+  assert.equal((await login('computer', 1)).data.code, 'MEMBER_BOUND');
+  assert.equal((await submit('phone')).data.message, '签退成功');
+  client.setClock('2026-12-26T00:00:00');
+  assert.equal((await status('phone')).member.device_date, '2026-12-25');
+  assert.equal((await login('computer', 1)).data.code, 'OUTSIDE_WINDOW');
+  assert.equal((await status('phone')).member.device_code, first.device_code);
+  client.setClock('2026-12-26T19:00:00');
+  const second = await login('computer', 1);
+  assert.equal(second.status, 200);
+  assert.match(second.headers.getSetCookie()[0], /Max-Age=18000/);
+  assert.equal((await status('phone')).member, null);
+  assert.equal((await submit('phone')).status, 401);
+  assert.notEqual((await status('computer')).member.device_code, first.device_code);
+  client.setClock('2026-12-26T21:00:00');
+  assert.equal((await login('phone', 1)).data.code, 'MEMBER_BOUND');
+  assert.equal((await submit('computer')).data.message, '签退成功');
+  assert.equal((await submit('computer')).data.myCheckins.length, 2);
+  client.setClock('2026-12-26T23:59:59');
+  assert.equal((await status('computer')).member.id, 1);
+  client.setClock('2026-12-27T00:00:00');
+  assert.equal((await status('computer')).member, null);
+  client.setClock('2026-12-27T19:00:00');
+  assert.equal((await login('computer', 2)).status, 200);
+  assert.equal((await login('phone', 1)).status, 200);
+  const past = client.app.store.listCheckins({ date: '2026-12-25' });
+  assert.equal(past.length, 2);
+  assert.ok(past.every(row => row.device_code === first.device_code));
+});
+
+test('取消记住不能当天换人，管理员可准许换机签退且保留原签到设备码', async context => {
+  const { client, admin } = await classFixture(context);
+  await admin('settings', { mode: 'auto' });
+  const login = (who, memberId) => client.call(who, 'POST', '/api/login', { memberId, doCheckin: true, remember: true });
+  client.setClock('2026-12-25T19:00:00');
+  await login('phone', 1);
+  assert.equal((await client.call('phone', 'POST', '/api/forget')).data.bound, true);
+  assert.equal((await login('phone', 2)).data.code, 'DEVICE_BOUND');
+  assert.equal((await login('computer', 1)).data.code, 'MEMBER_BOUND');
+  assert.equal((await client.call('phone', 'GET', '/api/status')).data.member.remembered, 0);
+  client.setClock('2026-12-25T21:00:00');
+  await admin('members/unbind', { id: 1 });
+  assert.equal((await login('computer', 1)).data.message, '签退成功');
+  const rows = (await admin('overview')).data.checkins;
+  assert.equal(rows.length, 2);
+  assert.notEqual(rows[0].device_code, rows[1].device_code);
+  client.setClock('2026-12-26T00:00:00');
+  assert.equal((await client.call('computer', 'POST', '/api/forget')).data.bound, false);
+  assert.equal((await client.call('computer', 'GET', '/api/status')).data.member, null);
 });
 
 test('独立管理员只修改自己密码，不能以签到口令进入后台', async context => {

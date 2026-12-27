@@ -220,7 +220,7 @@ function renderMembers() {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td><strong>${window.UI.escapeHtml(m.name)}</strong></td>` +
       `<td>${m.has_pass ? '<span class="badge ok">已设</span>' : '<span class="badge warn">未设</span>'}</td>` +
-      `<td><code>${m.device_code || '未绑定'}</code></td>` +
+      `<td>${m.device_code ? `<code>${m.device_code}</code><br>${m.device_date === overview.serverNow.slice(0, 10) ? '今日已绑定' : '仅记住身份'}` : '未绑定'}</td>` +
       `<td><span class="badge ${m.active ? 'ok' : 'muted'}">${m.active ? '启用' : '停用'}</span></td>` +
       `<td>${lc ? `${lc} 个时段` : '-'}</td>` +
       `<td><div style="display:flex;gap:6px;flex-wrap:wrap">` +
@@ -297,7 +297,7 @@ async function pollLive() {
 
 document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('personalPassHelp').innerHTML = UI.helpIcon('开启后成员必须输入个人口令。请先为所有成员设置口令。');
-  document.getElementById('modeHelpSlot').innerHTML = window.UI.helpIcon('动态扫码：签到和签退须分别扫码。联网自动签：绑定后打开页面可自动签到，签退仍需手动确认。');
+  document.getElementById('modeHelpSlot').innerHTML = window.UI.helpIcon('动态扫码：签到和签退须分别扫码。联网自动签：记住身份后打开页面可自动签到，签退仍需手动确认。每日首次打卡锁定浏览器，零点解除。');
   document.getElementById('graceHelpSlot').innerHTML = window.UI.helpIcon('例如 08:00–09:00、宽限 10 分钟：09:00 前签为正常，09:00–09:10 签为迟到，09:10 后不能再签。临时开放优先级高于预设时段。');
   document.getElementById('importHelpSlot').innerHTML = window.UI.helpIcon('每行一人：写“姓名,口令”指定口令；只写姓名可稍后用「生成口令」批量补齐。');
   document.getElementById('wifiNameHelp').innerHTML = window.UI.helpIcon('只用于提示成员该连哪个 Wi-Fi，系统实际校验的是来源公网 IP。');
@@ -472,11 +472,11 @@ document.addEventListener('DOMContentLoaded', () => {
       } else if (btn.dataset.act === 'unbind') {
         UI.openModal({
           title: `解绑设备 · ${member.name}`, confirmText: '确认解绑',
-          bodyHtml: `<p>设备码 <code>${member.device_code}</code> 将立即失效。历史签到保留，下次签到时可绑定新浏览器。</p>`,
+          bodyHtml: `<p>设备码 <code>${member.device_code}</code> 的当日绑定和免登录资格将立即失效。保留已有打卡，换机后可用个人口令继续签到或签退。</p>`,
           onConfirm: async () => {
             await api('/api/admin/members/unbind', { method: 'POST', body: { id } });
             await loadOverview();
-            showAlert('已解绑，请用新浏览器重新签到', 'ok');
+            showAlert('已解绑，可用新浏览器继续打卡', 'ok');
           }
         });
       } else if (btn.dataset.act === 'pass') {

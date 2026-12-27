@@ -195,14 +195,19 @@ function createApp(options = {}) {
       if (gate) return send(res, 409, { ok: false, ...gate });
     }
     const token = bind ? randomBytes(24).toString('hex') : cookies.device_token;
-    const inserted = store.recordCheckin(member.id, token, date, win.key, ip, body.note);
-    if (inserted === null) return send(res, 409, { ok: false, code: 'MEMBER_BOUND', error: '此账号已绑定其他浏览器，请联系管理员解绑' });
+    const remember = bind && body.remember === true;
+    const inserted = store.recordCheckin(member.id, token, date, win.key, ip, body.note, remember);
+    if (inserted === null) return send(res, 409, { ok: false, code: 'MEMBER_BOUND', error: '今天已在其他浏览器打卡，请用原浏览器或联系管理员解绑' });
     const myCheckins = store.getMemberCheckinsForDate(member.id, date);
     const first = myCheckins.find(entry => entry.window_key === win.key);
     const status = checkinStatus(first.ts, win.eveningClass ? win : { end: first.deadline || win.end });
     const action = win.kind === 'out' ? '签退' : '签到';
     const message = inserted ? (status === 'late' ? '迟到' : '') + action + '成功' : `本场已${action}，保留首次记录`;
-    const headers = bind ? { 'Set-Cookie': cookie('device_token', token, 180 * 24 * 3600) } : {};
+    const headers = {};
+    if (bind) {
+      const expires = new Date(now.getFullYear(), now.getMonth(), now.getDate() + (remember ? 180 : 1));
+      headers['Set-Cookie'] = cookie('device_token', token, Math.ceil((expires - now) / 1000));
+    }
     return send(res, 200, { ok: true, message, status, window: win, myCheckins }, headers);
   }
 
@@ -263,7 +268,10 @@ function createApp(options = {}) {
         let autoSigned = null;
         if (settings.mode === 'auto' && member && eligible && currentWindow.kind !== 'out') {
           const already = store.getMemberCheckinsForDate(member.id, todayStr(now)).some(entry => entry.window_key === currentWindow.key);
-          if (!already) store.recordCheckin(member.id, cookies.device_token, todayStr(now), currentWindow.key, ip);
+          if (!already) {
+            store.recordCheckin(member.id, cookies.device_token, todayStr(now), currentWindow.key, ip);
+            member.device_date = todayStr(now);
+          }
           autoSigned = { name: member.name, window: currentWindow.label, already };
         }
         const myCheckins = member ? store.getMemberCheckinsForDate(member.id, todayStr(now)) : [];
@@ -311,9 +319,16 @@ function createApp(options = {}) {
         return send(res, 200, { ok: true, ...buildQrInfo(settings) });
       }
 
+      if (req.method === 'POST' && pathname === '/api/forget') {
+        if (member) store.forgetDevice(cookies.device_token);
+        const bound = member?.device_date === todayStr(nowFn());
+        return send(res, 200, { ok: true, bound }, bound ? {} : { 'Set-Cookie': cookie('device_token', '', 0) });
+      }
+
       if (req.method === 'POST' && pathname === '/api/login') {
         if (!networkOk) return outsideNetwork(res);
-        if (member) return send(res, 409, { ok: false, code: 'DEVICE_BOUND', error: '本浏览器已绑定账号，换人请联系管理员解绑' });
+        if (member) return send(res, 409, { ok: false, code: 'DEVICE_BOUND', error: member.device_date === todayStr(nowFn())
+          ? '本浏览器今天已绑定账号，换人请联系管理员解绑' : '请先取消记住原账号，再选择姓名' });
         if (body.doCheckin !== true) return send(res, 400, { ok: false, error: '请在首次签到时绑定设备' });
         const m = body.memberId ? store.getMemberById(Number(body.memberId)) : store.findMemberByName(body.name);
         if (!m || !m.active) return send(res, 404, { ok: false, error: '名单中没有这个姓名或未启用' });

@@ -97,7 +97,7 @@ function render() {
   const targetSsidText = d.targetWifiSsid ? `「${d.targetWifiSsid}」` : '目标 Wi-Fi';
   document.getElementById('targetSsidText').textContent = targetSsidText;
   document.getElementById('networkNext').textContent = d.mode === 'qr'
-    ? '网络验证通过后，请扫描现场最新二维码。' : checkout ? '网络验证通过后，请手动确认签退。' : '本页会自动检测网络，已绑定的设备将在开放时段自动签到。';
+    ? '网络验证通过后，请扫描现场最新二维码。' : checkout ? '网络验证通过后，请手动确认签退。' : '网络验证通过后，请选择姓名签到。已记住身份的浏览器会在签到时段自动签到。';
 
   // Hero state
   const hero = document.getElementById('stateBox');
@@ -173,6 +173,11 @@ function render() {
 
   const buttonText = submitting ? `正在${action}…` : `确认${action}`;
   if (d.member) {
+    const bound = d.member.device_date === d.date;
+    document.getElementById('bindingState').textContent = bound ? '今日已绑定 · 00:00 解除' : '已记住身份 · 今日未绑定';
+    const forget = document.getElementById('forgetDevice');
+    forget.classList.toggle('hidden', !d.member.remembered);
+    forget.textContent = bound ? '明天起不再记住我' : '取消记住并切换账号';
     document.getElementById('currentName').textContent = d.member.name;
     document.getElementById('deviceCode').textContent = d.member.device_code;
     const btn = document.getElementById('checkinBtn');
@@ -215,8 +220,15 @@ async function refresh() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  document.getElementById('bindHelpSlot').innerHTML = UI.helpIcon('首次签到后账号与浏览器一对一绑定 180 天。请用自己的常用浏览器，换机或清除数据后请联系管理员解绑。');
-  document.getElementById('deviceHelp').innerHTML = UI.helpIcon('换机请联系管理员核对设备码并解绑。设备码不能用于登录。');
+  document.getElementById('bindHelpSlot').innerHTML = UI.helpIcon('每天首次打卡后，请用同一浏览器签退。次日可换设备。勾选记住我后，联网自动签到模式下打开页面可自动签到，公共电脑请勿勾选。');
+  document.getElementById('deviceHelp').innerHTML = UI.helpIcon('当天换机请联系管理员核对设备码并解绑。次日首次签到可换设备，换机成功后旧浏览器不再免登录。');
+  document.getElementById('forgetDevice').onclick = async () => {
+    try {
+      const result = await api('/api/forget', { method: 'POST' });
+      await refresh();
+      showAlert(result.bound ? '已取消记住，今天仍需用本浏览器签退' : '已取消记住');
+    } catch (error) { showAlert(error.message, 'err'); }
+  };
   document.getElementById('memberSearch').addEventListener('input', renderMemberGrid);
   document.getElementById('memberGrid').addEventListener('click', (e) => {
     const btn = e.target.closest('.member-tile');
@@ -253,9 +265,10 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const data = await api('/api/login', {
         method: 'POST',
-        body: { memberId: Number(selectedMemberId), pass, doCheckin: true }
+        body: { memberId: Number(selectedMemberId), pass, doCheckin: true, remember: document.getElementById('rememberDevice').checked }
       });
       document.getElementById('passInput').value = '';
+      document.getElementById('rememberDevice').checked = false;
       if (data.status === 'late') showAlert('超过正常截止时间，本次记为迟到', 'warn');
       await refresh();
     } catch (err) {

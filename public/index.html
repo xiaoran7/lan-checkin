@@ -78,6 +78,7 @@
           </div>
         </div>
 
+        <label class="switch-line remember-line"><input type="checkbox" id="rememberDevice" autocomplete="off" />在这台个人设备上记住我</label>
         <div id="formErr" class="banner err hidden" role="alert"></div>
         <button type="submit" id="bindBtn" class="primary big">确认签到</button>
       </form>
@@ -86,7 +87,7 @@
     <section class="step-card hidden" id="signCard" aria-labelledby="currentNameHeading">
       <div class="card-head">
         <div>
-          <div class="muted" style="font-size:12px">已绑定本浏览器</div>
+          <div class="muted" id="bindingState" style="font-size:12px"></div>
           <h2 id="currentNameHeading" style="font-size:22px;margin-top:2px"><span id="currentName"></span></h2>
         </div>
         <div class="device-info">设备码 <span id="deviceHelp"></span><br><code id="deviceCode"></code></div>
@@ -96,6 +97,7 @@
       </label>
       <div id="signErr" class="banner err hidden" role="alert"></div>
       <button id="checkinBtn" type="button" class="primary big">一键签到</button>
+      <button id="forgetDevice" class="small hidden" type="button">取消记住我</button>
     </section>
 
     <section class="step-card schedule" aria-label="今日签到时段">
