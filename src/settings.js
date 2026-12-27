@@ -77,7 +77,7 @@ function saveSettings(store, body, now, adminName) {
     updates.site_title = t;
   }
   if (body.mode !== undefined) {
-    if (!['qr', 'auto'].includes(body.mode)) throw new Error('模式只能是 qr 或 auto');
+    if (!['qr', 'auto', 'pass'].includes(body.mode)) throw new Error('请选择有效的签到方式');
     updates.mode = body.mode;
   }
   if (body.openEnabled !== undefined) updates.open_enabled = body.openEnabled ? '1' : '0';
@@ -103,6 +103,9 @@ function saveSettings(store, body, now, adminName) {
   }
   if (body.requireLanIp !== undefined) updates.require_lan_ip = body.requireLanIp ? '1' : '0';
   if (body.requirePersonalPass !== undefined) updates.require_personal_pass = body.requirePersonalPass ? '1' : '0';
+  if ((updates.mode || settings.mode) === 'pass' && (updates.require_lan_ip === '0' || updates.require_personal_pass === '0')) {
+    throw new Error('联网口令模式必须限制网络并验证个人口令');
+  }
   if (body.qrTtlSec !== undefined) {
     const ttl = Number(body.qrTtlSec);
     if (!Number.isInteger(ttl) || ttl < 10 || ttl > 3600) throw new Error('二维码有效期须为 10–3600 秒的整数');

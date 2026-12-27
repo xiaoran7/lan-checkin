@@ -619,6 +619,52 @@ test('取消记住不能当天换人，管理员可准许换机签退且保留�
   assert.equal((await client.call('computer', 'GET', '/api/status')).data.member, null);
 });
 
+test('联网口令：只开放指定网络，不列名单，记住身份仍须每次验证，切回扫码不沿用口令授权', async context => {
+  const { client, admin } = await classFixture(context);
+  const store = client.app.store;
+  store.setMemberPass(1, '2468');
+  const inside = { 'x-forwarded-for': '192.0.2.25' };
+  const outside = { 'x-forwarded-for': '198.51.100.25' };
+  const status = async () => (await client.call('phone', 'GET', '/api/status', null, inside)).data;
+  const credentials = { name: '甲', pass: '2468', remember: true, doCheckin: true };
+  const login = (body, headers = inside) => client.call('phone', 'POST', '/api/login', body, headers);
+  const submit = (pass, headers = inside) => client.call('phone', 'POST', '/api/checkin', { pass }, headers);
+  await admin('settings', { requireLanIp: false, requirePersonalPass: false, allowedCidrs: ['192.0.2.0/24'] });
+  assert.equal((await admin('settings', { mode: 'pass' })).status, 200);
+  assert.equal((await admin('settings', { requireLanIp: false })).status, 400);
+  assert.equal((await admin('settings', { requirePersonalPass: false })).status, 400);
+  client.setClock('2026-12-25T19:00:00');
+  const initial = await status();
+  assert.equal(initial.mode, 'pass');
+  assert.ok(initial.networkOk && initial.requireLanIp && initial.requirePersonalPass);
+  assert.equal(initial.qrValid, false);
+  assert.deepEqual(initial.memberOptions, []);
+  assert.equal((await login(credentials, outside)).data.code, 'OUTSIDE_NETWORK');
+  for (const input of [{ name: '未知' }, { name: '乙' }, { pass: '' }, { pass: 'wrong' }, { name: '', memberId: 1 }]) {
+    assert.equal((await login({ ...credentials, ...input })).data.code, 'INVALID_IDENTITY');
+  }
+  assert.equal(store.listMembers()[0].device_code, null);
+  assert.equal((await login(credentials)).data.message, '签到成功');
+  assert.equal((await client.call('desktop', 'POST', '/api/login', credentials, inside)).data.code, 'MEMBER_BOUND');
+  client.setClock('2026-12-25T21:00:00');
+  assert.equal((await submit('2468', outside)).data.code, 'OUTSIDE_NETWORK');
+  assert.equal((await submit()).status, 401);
+  assert.equal((await submit('incorrect')).status, 401);
+  assert.equal((await status()).myCheckins.length, 1);
+  assert.equal((await submit('2468')).data.message, '签退成功');
+  client.setClock('2026-12-26T19:00:00');
+  const next = await status();
+  assert.equal(next.member.name, '甲');
+  assert.equal(next.autoSigned, null);
+  assert.deepEqual(next.myCheckins, []);
+  assert.equal((await submit()).status, 401);
+  assert.equal((await submit('2468')).data.message, '签到成功');
+  client.setClock('2026-12-26T21:00:00');
+  await admin('login', { name: 'admin', password: 'admin-secret' });
+  await admin('settings', { mode: 'qr' });
+  assert.equal((await submit('2468')).data.code, 'NEED_QR');
+});
+
 test('独立管理员只修改自己密码，不能以签到口令进入后台', async context => {
   const client = await setupServer();
   context.after(client.close);

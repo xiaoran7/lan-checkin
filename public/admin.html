@@ -129,7 +129,11 @@
                   <label>签到标题 <input id="siteTitleInput" maxlength="20" required /></label>
                   <div class="field-block">
                     <div class="field-help"><label for="modeInput" style="margin:0">签到方式</label> <span id="modeHelpSlot"></span></div>
-                    <select id="modeInput"><option value="qr">动态扫码签到（必须扫码）</option><option value="auto">联网自动签到（无需扫码）</option></select>
+                    <select id="modeInput">
+                      <option value="qr">动态扫码签到（必须扫码）</option>
+                      <option value="pass">联网口令（免扫码，每次验证）</option>
+                      <option value="auto">联网自动签到（无需扫码）</option>
+                    </select>
                   </div>
                 </div>
                 <label class="field"><span>目标 Wi-Fi 名称 <span id="wifiNameHelp"></span></span><input id="targetSsidFormInput" maxlength="32" placeholder="例如 Office_5G，留空则不显示具体名称" /></label>

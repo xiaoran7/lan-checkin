@@ -36,7 +36,8 @@ async function refreshBoard() {
   const pct = d.stats.expectedCount ? Math.round((d.stats.signedCount / d.stats.expectedCount) * 100) : 0;
   document.getElementById('progressInner').style.width = `${pct}%`;
   const action = d.currentWindow?.mixed ? '打卡' : d.currentWindow?.kind === 'out' ? '签退' : '签到';
-  const method = dynamic ? '动态扫码' + action : action === '签到' ? '联网自动签到' : '联网确认' + action;
+  const method = dynamic ? '动态扫码' + action : d.settings.mode === 'pass' ? '联网口令' + action
+    : action === '签到' ? '联网自动签到' : '联网确认' + action;
   document.querySelectorAll('[data-action]').forEach(label => { label.textContent = action; });
   document.getElementById('boardModeLabel').textContent = method;
   const status = document.getElementById('boardStatus');
@@ -47,7 +48,7 @@ async function refreshBoard() {
   document.getElementById('boardTime').textContent = current
     ? current.start + ' – ' + current.end + (current.grace ? '  ·  宽限 ' + current.grace + ' 分钟' : '') : '';
   document.getElementById('wifiLabel').textContent = (d.settings.targetWifiSsid ? `连接 ${d.settings.targetWifiSsid} · ` : '') +
-    (dynamic ? method : '固定网址入口 · 无需扫码');
+    (dynamic ? method : d.settings.mode === 'pass' ? '无需扫码 · 输入个人口令' : '固定网址入口 · 无需扫码');
 
   const showUrl = d.settings.mode === 'qr' ? d.qr.url : d.qr.baseUrl;
   if (!active) currentUrl = '';

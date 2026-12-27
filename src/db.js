@@ -185,12 +185,13 @@ function openDb(filePath, nowFn = () => new Date()) {
   }
 
   function getSettings() {
+    const mode = getMeta('mode') || 'qr';
     return {
       siteTitle: getMeta('site_title') || '组内签到',
-      mode: getMeta('mode') || 'qr',
+      mode,
       openEnabled: getMeta('open_enabled') !== '0',
-      requireLanIp: getMeta('require_lan_ip') !== '0',
-      requirePersonalPass: getMeta('require_personal_pass') === '1',
+      requireLanIp: mode === 'pass' || getMeta('require_lan_ip') !== '0',
+      requirePersonalPass: mode === 'pass' || getMeta('require_personal_pass') === '1',
       qrTtlSec: Number(getMeta('qr_ttl') || 60),
       passTtlSec: Number(getMeta('pass_ttl') || 300),
       publicBaseUrl: getMeta('public_base_url') || process.env.PUBLIC_BASE_URL || '',

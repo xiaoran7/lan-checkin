@@ -48,13 +48,14 @@ function showRules() {
     <span>${UI.escapeHtml(win.start)} – ${UI.escapeHtml(win.end)}${win.grace ? `（宽限 ${Number(win.grace)} 分钟）` : ''}</span></div>`).join('');
   const wifi = data?.requireLanIp ? `先连接${data.targetWifiSsid ? `「${UI.escapeHtml(data.targetWifiSsid)}」` : '指定 Wi-Fi'}。` : '';
   const method = data?.mode === 'qr' ? '每次打卡请扫现场最新二维码，过期后重新扫码。'
+    : data?.mode === 'pass' ? '无需扫码。首次输入完整姓名，签到和签退都要验证本人口令。'
     : data?.mode === 'auto' ? '已记住身份的浏览器在签到时段打开页面会自动签到。' : '';
   UI.openModal({
     title: '签到规则', showConfirm: false,
     bodyHtml: `<div class="rules-copy">
       ${times ? `<div class="rules-times">${times}</div>` : '<p>暂时无法获取今日时段，请检查网络后刷新。</p>'}
       <h3>怎么签到？</h3>
-      <p>${wifi}${method}首次打卡请选择自己的姓名，按提示输入个人口令并确认。公共电脑不要勾选“记住我”。</p>
+      <p>${wifi}${method}${data?.mode === 'pass' ? '没有口令请联系管理员。' : '首次打卡请选择自己的姓名，按提示输入个人口令并确认。'}公共电脑不要勾选“记住我”。</p>
       ${paired ? `<h3>怎么签退？</h3>
       <p>按本人排班签到、签退各一次。签到满 30 分钟后，在签退时段手动确认。${windows.some(win => win.eveningClass) ? '晚课班按管理员排班执行。' : ''}时段按服务器时间，到点截止。</p>` : ''}
       <h3>手机和电脑能换着用吗？</h3>
@@ -70,7 +71,7 @@ function failureReason(error) {
   if (error.code === 'NEED_CHECKIN') return missingArrival;
   if (error.code === 'OUTSIDE_WINDOW') return '当前不在你的打卡时段，请查看今日时段或联系管理员核对排班。';
   if (error.code === 'NEED_LOGIN') return '登录已失效，请刷新页面，重新选择姓名并输入个人口令。';
-  if (error.status === 401) return '个人口令错误，请核对姓名和口令。忘记口令请联系管理员重设。';
+  if (error.status === 401) return '姓名或个人口令有误，请核对后重试。没有口令请联系管理员。';
   return error.message;
 }
 
@@ -87,7 +88,7 @@ async function api(path, options = {}) {
 }
 
 function canSignNow(d) {
-  return d.openEnabled && d.networkOk && d.currentWindow && !d.checkoutBlock && (d.mode === 'auto' || d.qrValid);
+  return d.openEnabled && d.networkOk && d.currentWindow && !d.checkoutBlock && (d.mode === 'auto' || d.mode === 'pass' || d.qrValid);
 }
 
 function renderMemberGrid() {
@@ -107,7 +108,7 @@ function renderMemberGrid() {
 
 function updatePassVisibility() {
   const btn = document.querySelector(`#memberGrid .member-tile[data-mid="${selectedMemberId}"]`);
-  const need = btn && (btn.dataset.need === '1' || (statusData && statusData.requirePersonalPass));
+  const need = statusData.mode === 'pass' || (btn && (btn.dataset.need === '1' || statusData.requirePersonalPass));
   document.getElementById('passLabel').classList.toggle('hidden', !need);
   document.getElementById('passInput').required = Boolean(need);
 }
@@ -124,14 +125,15 @@ function render() {
   document.getElementById('myIp').textContent = d.ip || '-';
   document.getElementById('serverTime').textContent = d.serverTime.slice(11);
   const selected = d.memberOptions.find(person => String(person.id) === selectedMemberId);
+  const passMode = d.mode === 'pass';
   const checkout = (selected?.kind || d.currentWindow?.kind) === 'out';
   const action = checkout ? '签退' : d.currentWindow?.mixed && !selected ? '打卡' : '签到';
-  document.getElementById('modeLabel').textContent = d.mode === 'qr' ? '动态扫码' + action : checkout ? '手动签退' : '联网自动签到';
+  document.getElementById('modeLabel').textContent = passMode ? '联网口令' + action : d.mode === 'qr' ? '动态扫码' + action : checkout ? '手动签退' : '联网自动签到';
   document.getElementById('cameraTitle').textContent = `对准现场${action}码`;
 
   const targetSsidText = d.targetWifiSsid ? `「${d.targetWifiSsid}」` : '目标 Wi-Fi';
   document.getElementById('targetSsidText').textContent = targetSsidText;
-  document.getElementById('networkNext').textContent = d.mode === 'qr'
+  document.getElementById('networkNext').textContent = passMode ? '网络验证通过后，按提示输入本人姓名和个人口令，无需扫码。' : d.mode === 'qr'
     ? '网络验证通过后，请扫描现场最新二维码。' : checkout ? '网络验证通过后，请手动确认签退。' : '网络验证通过后，请选择姓名签到。已记住身份的浏览器会在签到时段自动签到。';
 
   // Hero state
@@ -144,7 +146,7 @@ function render() {
   const ready = canSignNow(d) && !myCur;
   const mode = document.getElementById('accessMode');
   mode.hidden = !ready;
-  mode.textContent = d.mode === 'qr' ? '扫码验证通过' : '联网模式 · 无需扫码';
+  mode.textContent = passMode ? '口令验证 · 免扫码' : d.mode === 'qr' ? '扫码验证通过' : '联网模式 · 无需扫码';
   if (!ready || d.member) formError('');
   if (!ready || !d.member) formError('', 'signErr');
   scanner.show(Boolean(d.networkOk && d.openEnabled && d.currentWindow && d.mode === 'qr' && !d.checkoutBlock && !ready && !myCur));
@@ -210,7 +212,13 @@ function render() {
   }).join('');
 
   document.getElementById('loginCard').classList.toggle('hidden', Boolean(d.member) || !canSignNow(d));
+  document.getElementById('loginTitle').textContent = passMode ? '验证本人身份' : '选择你的姓名';
+  document.getElementById('nameField').classList.toggle('hidden', !passMode);
+  document.getElementById('memberSearch').parentElement.hidden = passMode;
+  document.getElementById('memberGrid').hidden = passMode;
+  document.getElementById('rememberLabel').textContent = passMode ? '记住姓名，下次仍需输入口令' : '在这台个人设备上记住我';
   document.getElementById('signCard').classList.toggle('hidden', !d.member);
+  document.getElementById('signPassField').classList.toggle('hidden', !passMode || !ready);
 
   const buttonText = submitting ? `正在${action}…` : `确认${action}`;
   if (d.member) {
@@ -243,7 +251,7 @@ async function refresh() {
   if (k && statusData.qrError) scanError = statusData.qrError.includes('过期') ? '二维码已过期，请重新扫码' : '二维码无效，请重新扫码';
   if (document.getElementById('alert').classList.contains('err')) document.getElementById('alert').classList.add('hidden');
   if (k || new URLSearchParams(location.search).has('p')) window.history.replaceState({}, '', window.location.pathname);
-  if (JSON.stringify(previous?.memberOptions) !== JSON.stringify(statusData.memberOptions) ||
+  if (previous?.mode !== statusData.mode || JSON.stringify(previous?.memberOptions) !== JSON.stringify(statusData.memberOptions) ||
       previous?.requirePersonalPass !== statusData.requirePersonalPass) {
     if (!statusData.memberOptions.some(item => String(item.id) === selectedMemberId)) {
       selectedMemberId = '';
@@ -252,7 +260,11 @@ async function refresh() {
     }
     renderMemberGrid();
   }
-  if (previous?.currentWindow?.key !== statusData.currentWindow?.key || previous?.date !== statusData.date) {
+  if (previous?.currentWindow?.key !== statusData.currentWindow?.key || previous?.date !== statusData.date ||
+      previous?.mode !== statusData.mode || previous?.member?.id !== statusData.member?.id || !canSignNow(statusData)) {
+    document.getElementById('memberName').value = '';
+    document.getElementById('passInput').value = '';
+    document.getElementById('signPass').value = '';
     document.getElementById('alert').classList.add('hidden');
     document.getElementById('noteInput').value = '';
     formError('');
@@ -297,7 +309,10 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('loginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     if (submitting || !canSignNow(statusData) || Date.now() >= cutoff) return;
-    if (!selectedMemberId) return formError('请先点击选择你的姓名');
+    const passMode = statusData.mode === 'pass';
+    const name = document.getElementById('memberName').value.trim();
+    if (passMode && !name) return formError('请输入你的完整姓名');
+    if (!passMode && !selectedMemberId) return formError('请先点击选择你的姓名');
     const pass = document.getElementById('passInput').value;
     if (!document.getElementById('passLabel').classList.contains('hidden') && !pass) return formError('请输入个人口令');
 
@@ -307,7 +322,7 @@ document.addEventListener('DOMContentLoaded', () => {
     try {
       const data = await api('/api/login', {
         method: 'POST',
-        body: { memberId: Number(selectedMemberId), pass, doCheckin: true, remember: document.getElementById('rememberDevice').checked }
+        body: { ...(passMode ? { name } : { memberId: Number(selectedMemberId) }), pass, doCheckin: true, remember: document.getElementById('rememberDevice').checked }
       });
       document.getElementById('passInput').value = '';
       document.getElementById('rememberDevice').checked = false;
@@ -323,15 +338,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('checkinBtn').addEventListener('click', async () => {
     if (submitting || !canSignNow(statusData) || Date.now() >= cutoff) return;
+    const pass = statusData.mode === 'pass' ? document.getElementById('signPass').value : undefined;
+    const errorId = 'signErr';
+    if (pass === '') return formError('请输入个人口令', errorId);
     submitting = true;
     render();
     try {
-      const data = await api('/api/checkin', { method: 'POST', body: { note: document.getElementById('noteInput').value } });
+      const data = await api('/api/checkin', { method: 'POST', body: { note: document.getElementById('noteInput').value, pass } });
+      document.getElementById('signPass').value = '';
       if (data.status === 'late') showAlert('超过正常截止时间，本次记为迟到', 'warn');
-      formError('', 'signErr');
+      formError('', errorId);
       await refresh();
     } catch (err) {
-      formError(failureReason(err), 'signErr');
+      formError(failureReason(err), errorId);
     } finally { submitting = false; render(); }
   });
 

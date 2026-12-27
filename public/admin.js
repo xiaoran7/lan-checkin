@@ -106,6 +106,7 @@ function renderQr() {
   document.getElementById('refreshQrNow').classList.toggle('hidden', !active || !dynamic);
   document.getElementById('qrLiveBadge').textContent = overview.settings.openEnabled ? '暂未开放' : '签到已暂停';
   document.getElementById('fixedCode').classList.toggle('hidden', dynamic);
+  document.getElementById('fixedCode').textContent = overview.settings.mode === 'pass' ? '无需扫码 · 每次输入个人口令' : '仅打开网页 · 打卡无需扫码';
   if (!active) return;
   document.getElementById('qrLeftSec').textContent = q.remainingSec;
   const showUrl = overview.settings.mode === 'qr' ? q.url : q.baseUrl;
@@ -197,6 +198,11 @@ function statusBadge(status) {
 
 function renderForms(tab) {
   const s = overview.settings;
+  for (const [id, checked] of [['requireLanIpInput', s.requireLanIp], ['requirePassInput', s.requirePersonalPass]]) {
+    const input = document.getElementById(id);
+    input.disabled = s.mode === 'pass';
+    input.checked = checked;
+  }
   if (tab === 'all' || tab === 'windows') {
     document.getElementById('siteTitleInput').value = s.siteTitle;
     document.getElementById('modeInput').value = s.mode;
@@ -207,12 +213,10 @@ function renderForms(tab) {
     updatePairEditor();
   }
   if (tab === 'all' || tab === 'network') {
-    document.getElementById('requireLanIpInput').checked = s.requireLanIp;
     document.getElementById('publicBaseUrlInput').value = s.publicBaseUrl || '';
     document.getElementById('cidrInput').value = s.allowedCidrs.join('\n');
     document.getElementById('qrTtlInput').value = s.qrTtlSec;
     document.getElementById('passTtlInput').value = Math.round(s.passTtlSec / 60);
-    document.getElementById('requirePassInput').checked = s.requirePersonalPass;
   }
   document.getElementById('sumFrom').value = document.getElementById('sumFrom').value || localToday();
   document.getElementById('sumTo').value = document.getElementById('sumTo').value || localToday();
@@ -310,7 +314,7 @@ async function pollLive() {
 
 document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('personalPassHelp').innerHTML = UI.helpIcon('开启后成员必须输入个人口令。请先为所有成员设置口令。');
-  document.getElementById('modeHelpSlot').innerHTML = window.UI.helpIcon('动态扫码：签到和签退须分别扫码。联网自动签：记住身份后打开页面可自动签到，签退仍需手动确认。每日首次打卡锁定浏览器，零点解除。');
+  document.getElementById('modeHelpSlot').innerHTML = window.UI.helpIcon('动态扫码：每次扫现场码。联网口令：必须连指定网络，每次手输个人口令，首次还要填姓名。请先给成员分发口令。联网自动签到：记住身份后可自动签到，签退手动确认。');
   document.getElementById('graceHelpSlot').innerHTML = window.UI.helpIcon('例如 08:00–09:00、宽限 10 分钟：09:00 前签为正常，09:00–09:10 签为迟到，09:10 后不能再签。临时开放优先级高于预设时段。');
   document.getElementById('importHelpSlot').innerHTML = window.UI.helpIcon('每行一人：写“姓名,口令”指定口令；只写姓名可稍后用「生成口令」批量补齐。');
   document.getElementById('wifiNameHelp').innerHTML = window.UI.helpIcon('只用于提示成员该连哪个 Wi-Fi，系统实际校验的是来源公网 IP。');
@@ -542,10 +546,10 @@ document.addEventListener('DOMContentLoaded', () => {
         body: {
           allowedCidrs,
           publicBaseUrl: document.getElementById('publicBaseUrlInput').value.trim(),
-          requireLanIp: document.getElementById('requireLanIpInput').checked,
+          requireLanIp: overview.settings.mode === 'pass' ? undefined : document.getElementById('requireLanIpInput').checked,
           qrTtlSec: Number(document.getElementById('qrTtlInput').value),
           passTtlSec: Number(document.getElementById('passTtlInput').value) * 60,
-          requirePersonalPass: document.getElementById('requirePassInput').checked
+          requirePersonalPass: overview.settings.mode === 'pass' ? undefined : document.getElementById('requirePassInput').checked
         }
       });
       await loadOverview(true);

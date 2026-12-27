@@ -176,11 +176,16 @@ function createApp(options = {}) {
     return { url, baseUrl: `http://${address}:${port}/`, address, port, token: qr.token, expiresAt: qr.expiresAt, remainingSec: qr.remainingSec, ttlSec: settings.qrTtlSec };
   }
 
-  function performCheckin(res, member, ip, body, cookies, bind = false) {
-    const settings = store.getSettings();
+  function performCheckin(res, member, ip, body, cookies, settings, bind = false) {
     const now = nowFn();
     if (!settings.openEnabled) return send(res, 403, { ok: false, error: '签到已暂停', code: 'PAUSED' });
-    if (settings.requireLanIp && !isIpAllowed(ip, settings.allowedCidrs)) return outsideNetwork(res);
+    if (bind || settings.mode === 'pass') {
+      const account = bind ? member : store.getMemberById(member.id);
+      if (isRateLimited('login:' + ip + ':' + account.id)) return send(res, 429, { ok: false, error: '尝试太频繁，请稍后再试' });
+      if ((settings.requirePersonalPass || account.pass_hash) && !store.verifySecret(String(body.pass || ''), account.pass_hash)) {
+        return invalidIdentity(res);
+      }
+    }
     const live = liveSchedule(store, settings, now);
     const win = live.windowFor(member.id);
     const scope = live.scope;
@@ -213,6 +218,10 @@ function createApp(options = {}) {
 
   function outsideNetwork(res) {
     return send(res, 403, { ok: false, error: '请先连接目标 Wi-Fi 后重试', code: 'OUTSIDE_NETWORK' });
+  }
+
+  function invalidIdentity(res) {
+    return send(res, 401, { ok: false, error: '姓名或个人口令错误', code: 'INVALID_IDENTITY' });
   }
 
   const server = http.createServer(async (req, res) => {
@@ -256,7 +265,7 @@ function createApp(options = {}) {
         const eligible = networkOk && settings.openEnabled && currentWindow;
         const qrResult = eligible && settings.mode === 'qr'
           ? verifyQrToken(store, kToken, nowMs, settings.qrTtlSec, eff.scope) : { ok: false };
-        const passValid = eligible && verifyAccessPass(store, cookies.scan_pass, nowMs, eff.scope);
+        const passValid = eligible && settings.mode === 'qr' && verifyAccessPass(store, cookies.scan_pass, nowMs, eff.scope);
         const granted = Boolean(eligible && (settings.mode === 'auto' || qrResult.ok || passValid));
         const headers = {};
         let passExpiresAt = passValid ? Number(cookies.scan_pass.split('.')[0]) * 1000 : null;
@@ -330,19 +339,19 @@ function createApp(options = {}) {
         if (member) return send(res, 409, { ok: false, code: 'DEVICE_BOUND', error: member.device_date === todayStr(nowFn())
           ? '本浏览器今天已绑定账号，换人请联系管理员解绑' : '请先取消记住原账号，再选择姓名' });
         if (body.doCheckin !== true) return send(res, 400, { ok: false, error: '请在首次签到时绑定设备' });
-        const m = body.memberId ? store.getMemberById(Number(body.memberId)) : store.findMemberByName(body.name);
-        if (!m || !m.active) return send(res, 404, { ok: false, error: '名单中没有这个姓名或未启用' });
-        if (isRateLimited('login:' + ip + ':' + m.id)) return send(res, 429, { ok: false, error: '尝试太频繁，请稍后再试' });
-        if (settings.requirePersonalPass || m.pass_hash) {
-          if (!m.pass_hash || !store.verifySecret(String(body.pass || ''), m.pass_hash)) return send(res, 401, { ok: false, error: '个人口令错误' });
+        const m = settings.mode !== 'pass' && body.memberId ? store.getMemberById(Number(body.memberId)) : store.findMemberByName(body.name || '');
+        if (!m || !m.active) {
+          if (settings.mode === 'pass') return invalidIdentity(res);
+          return send(res, 404, { ok: false, error: '名单中没有这个姓名或未启用' });
         }
-        return performCheckin(res, m, ip, body, cookies, true);
+        return performCheckin(res, m, ip, body, cookies, settings, true);
       }
 
       if (req.method === 'POST' && pathname === '/api/checkin') {
+        if (!networkOk) return outsideNetwork(res);
         if (isRateLimited('sign:' + ip + ':' + member?.id)) return send(res, 429, { ok: false, error: '操作太频繁，请稍后再试' });
         if (!member) return send(res, 401, { ok: false, error: '请先选择姓名绑定身份', code: 'NEED_LOGIN' });
-        return performCheckin(res, member, ip, body, cookies);
+        return performCheckin(res, member, ip, body, cookies, settings);
       }
 
       if (req.method === 'POST' && pathname === '/api/admin/login') {

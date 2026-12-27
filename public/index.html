@@ -69,6 +69,9 @@
         <h2 id="loginTitle">选择你的姓名</h2>
       </div>
       <form id="loginForm" novalidate>
+        <label class="field hidden" id="nameField">姓名
+          <input type="text" id="memberName" autocomplete="off" placeholder="输入名单中的完整姓名" />
+        </label>
         <div class="search-field" data-icon="search">
           <label for="memberSearch" class="sr-only">搜索姓名</label>
           <input id="memberSearch" type="search" placeholder="搜索姓名" autocomplete="off" />
@@ -78,12 +81,12 @@
         <div class="field hidden" id="passLabel">
           <label for="passInput" style="display:block;margin-bottom:6px">个人口令</label>
           <div class="pass-wrap">
-            <input id="passInput" type="password" inputmode="numeric" autocomplete="off" placeholder="输入你的个人口令" />
+            <input id="passInput" type="password" autocomplete="off" placeholder="输入你的个人口令" />
             <button type="button" class="pass-toggle" id="togglePassBtn" aria-label="显示口令" data-icon="eye"></button>
           </div>
         </div>
 
-        <label class="switch-line remember-line"><input type="checkbox" id="rememberDevice" autocomplete="off" />在这台个人设备上记住我</label>
+        <label class="switch-line remember-line"><input type="checkbox" id="rememberDevice" autocomplete="off" /><span id="rememberLabel">在这台个人设备上记住我</span></label>
         <div id="formErr" class="banner err hidden" role="alert"></div>
         <button type="submit" id="bindBtn" class="primary big">确认签到</button>
       </form>
@@ -97,6 +100,9 @@
         </div>
         <div class="device-info">设备码 <span id="deviceHelp"></span><br><code id="deviceCode"></code></div>
       </div>
+      <label class="field hidden" id="signPassField">个人口令
+        <input id="signPass" type="password" autocomplete="off" placeholder="每次打卡都需要验证个人口令" />
+      </label>
       <label class="field" for="noteInput">备注（选填）
         <input id="noteInput" maxlength="100" placeholder="如外出公干" />
       </label>
