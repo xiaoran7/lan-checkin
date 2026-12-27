@@ -32,7 +32,7 @@ function hm(date) {
   return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
 }
 
-function saveSettings(store, body, now) {
+function saveSettings(store, body, now, adminName) {
   const settings = store.getSettings();
   const updates = {};
   if (body.allowedCidrs !== undefined) {
@@ -107,10 +107,10 @@ function saveSettings(store, body, now) {
       store.freezeActivity(todayStr(now), JSON.parse(updates.temporary));
     }
     if (updates.require_personal_pass === '1' && !settings.requirePersonalPass) {
-      store.db.exec('DELETE FROM sessions; DELETE FROM device_tokens');
+      store.db.exec('DELETE FROM device_tokens');
     }
     if (rotate) store.bumpQrGen();
-    if (body.newAdminPass) store.setAdminPass(String(body.newAdminPass));
+    if (body.newAdminPass) store.setAdminPass(adminName, String(body.newAdminPass));
   });
 }
 

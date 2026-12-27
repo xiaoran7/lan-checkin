@@ -13,6 +13,9 @@
     <section class="card" id="adminLoginCard" aria-labelledby="loginHeading">
       <h1 id="loginHeading" class="brand" data-icon="scan">签到控制台</h1>
       <form id="adminLoginForm" novalidate>
+        <label class="field">管理员账号
+          <input id="adminName" autocomplete="username" placeholder="管理员账号" required />
+        </label>
         <label class="field">管理密码
           <input id="adminPass" type="password" required autocomplete="current-password" placeholder="输入管理密码" />
         </label>
@@ -110,7 +113,7 @@
               </div>
               <div class="table-wrap" tabindex="0" role="region" aria-label="当日全部记录">
                 <table aria-label="当日全部记录">
-                  <thead><tr><th>姓名</th><th>时段</th><th>状态</th><th>时间</th><th>来源 IP</th><th>备注 / 原因</th></tr></thead>
+                  <thead><tr><th>姓名</th><th>时段</th><th>状态</th><th>时间</th><th>来源 IP</th><th>设备码</th><th>备注 / 原因</th></tr></thead>
                   <tbody id="recordsBody"></tbody>
                 </table>
               </div>
@@ -168,7 +171,7 @@
               </div>
               <div class="table-wrap" tabindex="0" role="region" aria-label="成员列表滚动区">
                 <table aria-label="成员列表">
-                  <thead><tr><th scope="col">姓名</th><th scope="col">口令</th><th scope="col">状态</th><th scope="col">当天请假</th><th scope="col">操作</th></tr></thead>
+                  <thead><tr><th scope="col">姓名</th><th scope="col">口令</th><th scope="col">设备码</th><th scope="col">状态</th><th scope="col">当天请假</th><th scope="col">操作</th></tr></thead>
                   <tbody id="membersBody"></tbody>
                 </table>
               </div>
@@ -234,7 +237,7 @@
                     <input type="number" id="passTtlInput" min="1" max="60" required />
                   </div>
                 </div>
-                <label class="field">修改管理密码<input id="newAdminPass" type="password" autocomplete="new-password" placeholder="不改请留空" /></label>
+                <label class="field">修改我的管理密码 · <span id="signedAdmin"></span><input id="newAdminPass" type="password" autocomplete="new-password" placeholder="至少 12 位，不改请留空" /></label>
                 <label class="switch-line"><input type="checkbox" id="requirePassInput" />强制个人口令<span id="personalPassHelp"></span></label>
               </div>
             </div>

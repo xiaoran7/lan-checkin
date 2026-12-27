@@ -29,7 +29,7 @@ test('服务器在公网：二维码用公网地址，目标 Wi-Fi 公网出口 
     return { status: res.status, sc, data: await res.json() };
   }
 
-  const login = await call('POST', '/api/admin/login', { password: 'admin-secret' });
+  const login = await call('POST', '/api/admin/login', { name: 'admin', password: 'admin-secret' });
   adminCookie = login.sc[0].split(';')[0];
   await call('POST', '/api/admin/members/import', { text: '甲,111\n乙,222' }, adminCookie);
   await call('POST', '/api/admin/settings', {

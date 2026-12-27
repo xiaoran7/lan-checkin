@@ -30,7 +30,7 @@ test('一键临时开放时段、目标 Wi-Fi 名提示与批量生成口令', a
     return { status: res.status, sc, data: await res.json() };
   }
 
-  const login = await call('POST', '/api/admin/login', { password: 'admin-secret' });
+  const login = await call('POST', '/api/admin/login', { name: 'admin', password: 'admin-secret' });
   cookie = login.sc[0].split(';')[0];
   await call('POST', '/api/admin/members/import', { text: '张三\n李四,8899' }, cookie);
 
@@ -70,7 +70,8 @@ test('一键临时开放时段、目标 Wi-Fi 名提示与批量生成口令', a
   assert.notEqual(second.data.currentWindow.key, st.data.currentWindow.key);
   assert.equal(second.data.qrValid, false);
   const info3 = await call('GET', '/api/qr-info', null, cookie);
-  const again = await call('POST', '/api/login', { memberId: 1, pass: assigned.data.assigned[0].pass, doCheckin: true, qrToken: info3.data.token });
+  const device = okRes.sc.find(value => value.startsWith('device_token=')).split(';')[0];
+  const again = await call('POST', '/api/checkin', { qrToken: info3.data.token }, device);
   assert.equal(again.status, 200);
   assert.equal(again.data.myCheckins.length, 2);
   clock = new Date('2026-12-26T09:00:00');

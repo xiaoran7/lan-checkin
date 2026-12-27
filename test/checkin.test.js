@@ -16,7 +16,7 @@ test('IP 网段匹配', () => {
 test('分时段进度、请假互斥、变更规则和停用成员保留历史', async (context) => {
   const client = await setupServer();
   context.after(client.close);
-  const login = await client.call('admin', 'POST', '/api/admin/login', { password: 'admin-secret' });
+  const login = await client.call('admin', 'POST', '/api/admin/login', { name: 'admin', password: 'admin-secret' });
   assert.equal(login.status, 200);
   const admin = (path, body) => client.call('admin', body ? 'POST' : 'GET', '/api/admin/' + path, body);
   await admin('members/import', { text: '甲\n乙' });
@@ -57,23 +57,25 @@ test('改密重启后不恢复初始密码，管理会话及设备凭证按期�
     await server.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
-  const session = server.store.createAdminSession();
+  const session = server.store.createAdminSession('admin');
   const newPass = crypto.randomUUID();
-  server.store.setAdminPass(newPass);
-  assert.equal(server.store.hasAdminToken(session), false);
+  server.store.setAdminPass('admin', newPass);
+  assert.ok(!server.store.sessionAdmin(session));
   await server.close();
   server = createApp(options);
   const store = server.store;
-  assert.ok(store.verifyAdminPass(newPass));
-  assert.ok(!store.verifyAdminPass(options.adminPass));
-  const second = store.createAdminSession();
+  assert.ok(store.verifyAdminPass('admin', newPass));
+  assert.ok(!store.verifyAdminPass('admin', options.adminPass));
+  const second = store.createAdminSession('admin');
   const id = store.addMember('签到测试');
-  const oldDevice = store.bindDevice(id);
+  const oldDevice = crypto.randomUUID();
+  store.recordCheckin(id, oldDevice, '2026-12-25', 'am', '127.0.0.1');
   store.generateMissingPasses();
   assert.equal(store.getMemberByDeviceToken(oldDevice), null);
-  const device = store.bindDevice(id);
+  const device = crypto.randomUUID();
+  store.recordCheckin(id, device, '2026-12-25', 'am', '127.0.0.1');
   clock = new Date('2026-12-25T20:00:00');
-  assert.equal(store.hasAdminToken(second), false);
+  assert.ok(!store.sessionAdmin(second));
   assert.ok(store.getMemberByDeviceToken(device));
   clock = new Date('2027-07-01T20:00:00');
   assert.equal(store.getMemberByDeviceToken(device), null);
@@ -82,7 +84,7 @@ test('改密重启后不恢复初始密码，管理会话及设备凭证按期�
 test('扫码入场凭证：码过期后仍可在入场时限内签到，手动刷新全场作废', async (t) => {
   const ctx = await setupServer();
   t.after(ctx.close);
-  await ctx.call('admin', 'POST', '/api/admin/login', { password: 'admin-secret' });
+  await ctx.call('admin', 'POST', '/api/admin/login', { name: 'admin', password: 'admin-secret' });
   await ctx.call('admin', 'POST', '/api/admin/members/import', { text: '钱七,2468' });
   await ctx.call('admin', 'POST', '/api/admin/settings', {
     mode: 'qr', qrTtlSec: 10, passTtlSec: 300,
@@ -158,7 +160,7 @@ test('动态二维码有效期、手动刷新作废、权限保护与扫码签�
   assert.equal((await ctx.call('anon', 'GET', '/api/board')).status, 401);
   assert.equal((await ctx.call('anon', 'GET', '/board')).status, 302);
 
-  await ctx.call('admin', 'POST', '/api/admin/login', { password: 'admin-secret' });
+  await ctx.call('admin', 'POST', '/api/admin/login', { name: 'admin', password: 'admin-secret' });
   await ctx.call('admin', 'POST', '/api/admin/members/import', { text: '张三,1234\n李四' });
   await ctx.call('admin', 'POST', '/api/admin/settings', {
     allowedCidrs: ['192.168.10.0/24'],
@@ -172,26 +174,22 @@ test('动态二维码有效期、手动刷新作废、权限保护与扫码签�
   const t1 = new URL(info.data.url).searchParams.get('k');
   assert.ok(t1);
 
-  // 张三登录（首次不带 doCheckin，只绑定身份）
-  let res = await ctx.call('zs', 'POST', '/api/login', { memberId: 1, pass: '1234' }, { 'x-forwarded-for': '192.168.10.21' });
-  assert.equal(res.status, 200);
-
-  // 无有效二维码直接签到 -> NEED_QR
-  res = await ctx.call('zs', 'POST', '/api/checkin', { qrToken: '' }, { 'x-forwarded-for': '192.168.10.21' });
+  const firstLogin = { memberId: 1, pass: '1234', doCheckin: true };
+  let res = await ctx.call('zs', 'POST', '/api/login', firstLogin, { 'x-forwarded-for': '192.168.10.21' });
   assert.equal(res.status, 400);
   assert.equal(res.data.code, 'NEED_QR');
+  assert.equal(ctx.app.store.listMembers()[0].device_code, null);
 
   // 带有效二维码签到成功
-  res = await ctx.call('zs', 'POST', '/api/checkin', { qrToken: t1 }, { 'x-forwarded-for': '192.168.10.21' });
+  res = await ctx.call('zs', 'POST', '/api/login', { ...firstLogin, qrToken: t1 }, { 'x-forwarded-for': '192.168.10.21' });
   assert.equal(res.status, 200);
   assert.equal(res.data.status, 'normal');
 
   // 李四在宽限内签到记为迟到
-  await ctx.call('ls', 'POST', '/api/login', { memberId: 2 }, { 'x-forwarded-for': '192.168.10.22' });
   ctx.setClock('2026-12-25T08:40:00');
   const freshInfo = await ctx.call('admin', 'GET', '/api/qr-info');
   const tFresh = new URL(freshInfo.data.url).searchParams.get('k');
-  res = await ctx.call('ls', 'POST', '/api/checkin', { qrToken: tFresh }, { 'x-forwarded-for': '192.168.10.22' });
+  res = await ctx.call('ls', 'POST', '/api/login', { memberId: 2, doCheckin: true, qrToken: tFresh }, { 'x-forwarded-for': '192.168.10.22' });
   assert.equal(res.status, 200);
   assert.equal(res.data.status, 'late');
   const retry = await ctx.call('zs', 'POST', '/api/checkin', { qrToken: tFresh }, { 'x-forwarded-for': '192.168.10.23' });
@@ -233,7 +231,7 @@ test('动态二维码有效期、手动刷新作废、权限保护与扫码签�
 test('联网自动签模式、暂停开关、请假标记与出勤统计导出', async (t) => {
   const ctx = await setupServer();
   t.after(ctx.close);
-  await ctx.call('admin', 'POST', '/api/admin/login', { password: 'admin-secret' });
+  await ctx.call('admin', 'POST', '/api/admin/login', { name: 'admin', password: 'admin-secret' });
   await ctx.call('admin', 'POST', '/api/admin/members/import', { text: '王五\n赵六\n孙七' });
   await ctx.call('admin', 'POST', '/api/admin/settings', {
     mode: 'auto',
@@ -242,19 +240,21 @@ test('联网自动签模式、暂停开关、请假标记与出勤统计导出',
   });
 
   // 王五绑定设备
-  let res = await ctx.call('ww', 'POST', '/api/login', { memberId: 1 }, { 'x-forwarded-for': '192.168.10.31' });
+  let res = await ctx.call('ww', 'POST', '/api/login', { memberId: 1, doCheckin: true }, { 'x-forwarded-for': '192.168.10.31' });
   const devCookie = res.headers.getSetCookie().find((c) => c.startsWith('device_token=')).split(';')[0];
+  ctx.setClock('2026-12-26T08:20:00');
   // 仅设备 Cookie 在组内网打开页面自动签
   const st = await (await fetch(ctx.base + '/api/status', { headers: { cookie: devCookie, 'x-forwarded-for': '192.168.10.31' } })).json();
   assert.equal(st.autoSigned.name, '王五');
   assert.equal(st.autoSigned.already, false);
+  assert.equal(ctx.app.store.listCheckins({ date: st.date })[0].device_code, st.member.device_code);
+  ctx.setClock('2026-12-25T08:20:00');
 
   // 暂停后不再自动签也不允许手动签
   await ctx.call('admin', 'POST', '/api/admin/settings', { openEnabled: false });
   const stPaused = await (await fetch(ctx.base + '/api/status', { headers: { cookie: devCookie, 'x-forwarded-for': '192.168.10.32' } })).json();
   assert.equal(stPaused.autoSigned, null);
-  await ctx.call('zl', 'POST', '/api/login', { memberId: 2 }, { 'x-forwarded-for': '192.168.10.32' });
-  res = await ctx.call('zl', 'POST', '/api/checkin', {}, { 'x-forwarded-for': '192.168.10.32' });
+  res = await ctx.call('ww', 'POST', '/api/checkin', {}, { 'x-forwarded-for': '192.168.10.32' });
   assert.equal(res.data.code, 'PAUSED');
 
   // 标记赵六请假、孙七缺签，汇总与 CSV 包含
@@ -272,4 +272,53 @@ test('联网自动签模式、暂停开关、请假标记与出勤统计导出',
   assert.ok(res.data.includes('出勤率') && res.data.includes('赵六'));
   res = await ctx.call('admin', 'GET', '/api/admin/export.csv?date=2026-12-25');
   assert.ok(res.data.includes('请假') && res.data.includes('外出调研'));
+});
+
+test('浏览器和成员双向锁定，只有管理员可解绑，换机保留首签设备码', async context => {
+  const client = await setupServer();
+  context.after(client.close);
+  const store = client.app.store;
+  store.importMembers('甲,1234\n乙,5678');
+  store.setMeta('mode', 'auto');
+  const login = (browser, memberId, pass) => client.call(browser, 'POST', '/api/login', { memberId, pass, doCheckin: true });
+  assert.equal((await client.call('phone', 'POST', '/api/login', { memberId: 1, pass: '1234' })).status, 400);
+  assert.equal((await login('phone', 1, 'wrong')).status, 401);
+  const first = await login('phone', 1, '1234');
+  assert.equal(first.status, 200);
+  assert.match(first.headers.getSetCookie()[0], /device_token=.*HttpOnly/);
+  const code = (await client.call('phone', 'GET', '/api/status')).data.member.device_code;
+  assert.match(code, /^[A-F0-9]{12}$/);
+  assert.equal((await client.call('phone', 'POST', '/api/logout')).status, 404);
+  assert.equal((await login('phone', 2, '5678')).data.code, 'DEVICE_BOUND');
+  assert.equal((await login('other', 1, '1234')).data.code, 'MEMBER_BOUND');
+  const unbind = who => client.call(who, 'POST', '/api/admin/members/unbind', { id: 1 });
+  assert.equal((await unbind('phone')).status, 401);
+  await client.call('admin', 'POST', '/api/admin/login', { name: 'admin', password: 'admin-secret' });
+  assert.equal((await unbind('admin')).status, 200);
+  assert.equal((await client.call('phone', 'POST', '/api/checkin')).status, 401);
+  assert.equal((await login('other', 1, '1234')).status, 200);
+  const report = (await client.call('admin', 'GET', '/api/admin/overview')).data;
+  assert.equal(report.checkins.length, 1);
+  assert.equal(report.checkins[0].device_code, code);
+  assert.notEqual(report.members[0].device_code, code);
+  assert.equal(report.members[1].device_code, null);
+});
+
+test('独立管理员只修改自己密码，不能以签到口令进入后台', async context => {
+  const client = await setupServer();
+  context.after(client.close);
+  const store = client.app.store;
+  const password = crypto.randomUUID();
+  store.addAdmin('管理甲', password);
+  store.addMember('管理甲', '5678');
+  const login = (name, pass) => client.call(name, 'POST', '/api/admin/login', { name, password: pass });
+  assert.equal((await login('管理甲', '5678')).status, 401);
+  assert.equal((await login('管理甲', password)).status, 200);
+  assert.equal((await login('admin', 'admin-secret')).status, 200);
+  const next = crypto.randomUUID();
+  await client.call('管理甲', 'POST', '/api/admin/settings', { newAdminPass: next, adminName: 'admin' });
+  assert.equal((await client.call('管理甲', 'GET', '/api/admin/overview')).status, 401);
+  assert.equal((await client.call('admin', 'GET', '/api/admin/overview')).data.adminName, 'admin');
+  assert.equal((await login('管理甲', password)).status, 401);
+  assert.equal((await login('管理甲', next)).status, 200);
 });

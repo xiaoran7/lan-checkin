@@ -1,5 +1,6 @@
 'use strict';
 const http = require('node:http');
+const { randomBytes } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { saveSettings, validateWindows, toMinutes, hm: hhmm } = require('./settings');
@@ -9,7 +10,7 @@ const { issueQrToken, verifyQrToken, issueAccessPass, verifyAccessPass } = requi
 const { fmtTime, checkinStatus, attendance, summarizeAttendance, progress } = require('./stats');
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
-const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.svg': 'image/svg+xml' };
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.LICENSE': 'text/plain; charset=utf-8' };
 const PROTECTED_HTML_PAGES = { '/qr': 'qr.html', '/board': 'board.html' };
 
 function parseCookies(header) {
@@ -47,7 +48,7 @@ function createApp(options = {}) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const nowFn = options.nowFn || (() => new Date());
   const store = openDb(dbPath, nowFn);
-  store.getOrInitAdminHash(options.adminPass || process.env.ADMIN_PASSWORD);
+  store.initAdmin(options.adminPass || process.env.ADMIN_PASSWORD);
   store.getQrSecret();
 
   const trustProxy = options.trustProxy !== undefined ? options.trustProxy : process.env.TRUST_PROXY === '1';
@@ -154,23 +155,19 @@ function createApp(options = {}) {
       return send(res, 400, { ok: false, error: '请扫描现场最新二维码', code: 'NEED_QR' });
     }
     const date = todayStr(now);
-    const inserted = store.recordCheckin(member.id, date, win.key, ip, body.note, now.toISOString());
+    const token = bind ? randomBytes(24).toString('hex') : cookies.device_token;
+    const inserted = store.recordCheckin(member.id, token, date, win.key, ip, body.note);
+    if (inserted === null) return send(res, 409, { ok: false, code: 'MEMBER_BOUND', error: '此账号已绑定其他浏览器，请联系管理员解绑' });
     const myCheckins = store.getMemberCheckinsForDate(member.id, date);
     const first = myCheckins.find(entry => entry.window_key === win.key);
     const status = checkinStatus(first.ts, { end: first.deadline || win.end });
     const message = inserted ? win.label + ' · ' + (status === 'late' ? '迟到签到成功' : '签到成功') : '本场已签到，保留首次记录';
-    return send(res, 200, { ok: true, message, status, window: win, myCheckins }, bind ? bindCookies(member.id) : {});
+    const headers = bind ? { 'Set-Cookie': cookie('device_token', token, 180 * 24 * 3600) } : {};
+    return send(res, 200, { ok: true, message, status, window: win, myCheckins }, headers);
   }
 
   function outsideNetwork(res) {
     return send(res, 403, { ok: false, error: '请先连接目标 Wi-Fi 后重试', code: 'OUTSIDE_NETWORK' });
-  }
-
-  function bindCookies(id) {
-    return { 'Set-Cookie': [
-      cookie('session', store.createSession(id), 12 * 3600),
-      cookie('device_token', store.bindDevice(id), 180 * 24 * 3600)
-    ] };
   }
 
   const server = http.createServer(async (req, res) => {
@@ -185,7 +182,7 @@ function createApp(options = {}) {
       if (pathname === '/') return send(res, 200, fs.readFileSync(path.join(PUBLIC_DIR, 'index.html')), { 'Content-Type': MIME['.html'] });
       if (pathname === '/admin') return send(res, 200, fs.readFileSync(path.join(PUBLIC_DIR, 'admin.html')), { 'Content-Type': MIME['.html'] });
       if (PROTECTED_HTML_PAGES[pathname]) {
-        if (!store.hasAdminToken(cookies.admin_session)) {
+        if (!store.sessionAdmin(cookies.admin_session)) {
           return send(res, 302, null, { Location: `/admin?next=${encodeURIComponent(pathname)}` });
         }
         return send(res, 200, fs.readFileSync(path.join(PUBLIC_DIR, PROTECTED_HTML_PAGES[pathname])), { 'Content-Type': MIME['.html'] });
@@ -199,8 +196,7 @@ function createApp(options = {}) {
       const body = req.method === 'POST' ? await readJson(req) : {};
       const settings = store.getSettings();
       const networkOk = !settings.requireLanIp || isIpAllowed(ip, settings.allowedCidrs);
-      const deviceMember = store.getMemberByDeviceToken(cookies.device_token);
-      const member = store.getSessionMember(cookies.session) || deviceMember;
+      const member = store.getMemberByDeviceToken(cookies.device_token);
 
       if (req.method === 'GET' && pathname === '/api/status') {
         noteClientIp(ip);
@@ -225,10 +221,10 @@ function createApp(options = {}) {
           headers['Set-Cookie'] = cookie('scan_pass', pass.token, settings.passTtlSec);
         }
         let autoSigned = null;
-        if (settings.mode === 'auto' && deviceMember && networkOk && currentWindow && settings.openEnabled) {
-          const already = store.getMemberCheckinsForDate(deviceMember.id, todayStr(now)).some((c) => c.window_key === currentWindow.key);
-          if (!already) store.recordCheckin(deviceMember.id, todayStr(now), currentWindow.key, ip, '', now.toISOString());
-          autoSigned = { name: deviceMember.name, window: currentWindow.label, already };
+        if (settings.mode === 'auto' && member && eligible) {
+          const already = store.getMemberCheckinsForDate(member.id, todayStr(now)).some(entry => entry.window_key === currentWindow.key);
+          if (!already) store.recordCheckin(member.id, cookies.device_token, todayStr(now), currentWindow.key, ip);
+          autoSigned = { name: member.name, window: currentWindow.label, already };
         }
         const myCheckins = member ? store.getMemberCheckinsForDate(member.id, todayStr(now)) : [];
         if (member) {
@@ -245,7 +241,7 @@ function createApp(options = {}) {
           serverTime: `${todayStr(now)} ${hhmm(now)}`, nowMs: now.getTime(), date: todayStr(now),
           windows: currentWindow?.tempUntil ? [currentWindow, ...windows] : windows,
           currentWindow, currentPhase: eff.phase, closesAt,
-          member: member || null, deviceMember: deviceMember || null, autoSigned,
+          member, autoSigned,
           targetWifiSsid: settings.targetWifiSsid,
           passExpiresAt, qrFromPass: Boolean(passValid && !qrResult.ok), qrValid: granted, qrError: granted ? null : qrResult.reason,
           memberOptions: granted && !member ? store.listActiveMemberOptions() : [],
@@ -256,7 +252,8 @@ function createApp(options = {}) {
 
       const protectedApi = pathname === '/api/board' || pathname === '/api/qr-info' ||
         (pathname.startsWith('/api/admin/') && pathname !== '/api/admin/login');
-      if (protectedApi && !store.hasAdminToken(cookies.admin_session)) {
+      const adminName = protectedApi && store.sessionAdmin(cookies.admin_session);
+      if (protectedApi && !adminName) {
         return send(res, 401, { ok: false, error: '请先登录管理后台' });
       }
 
@@ -271,20 +268,15 @@ function createApp(options = {}) {
 
       if (req.method === 'POST' && pathname === '/api/login') {
         if (!networkOk) return outsideNetwork(res);
+        if (member) return send(res, 409, { ok: false, code: 'DEVICE_BOUND', error: '本浏览器已绑定账号，换人请联系管理员解绑' });
+        if (body.doCheckin !== true) return send(res, 400, { ok: false, error: '请在首次签到时绑定设备' });
         const m = body.memberId ? store.getMemberById(Number(body.memberId)) : store.findMemberByName(body.name);
         if (!m || !m.active) return send(res, 404, { ok: false, error: '名单中没有这个姓名或未启用' });
         if (isRateLimited('login:' + ip + ':' + m.id)) return send(res, 429, { ok: false, error: '尝试太频繁，请稍后再试' });
         if (settings.requirePersonalPass || m.pass_hash) {
           if (!m.pass_hash || !store.verifySecret(String(body.pass || ''), m.pass_hash)) return send(res, 401, { ok: false, error: '个人口令错误' });
         }
-        if (body.doCheckin) return performCheckin(res, m, ip, body, cookies, true);
-        return send(res, 200, { ok: true, member: { id: m.id, name: m.name } }, bindCookies(m.id));
-      }
-
-      if (req.method === 'POST' && pathname === '/api/logout') {
-        store.deleteSession(cookies.session);
-        store.deleteDevice(cookies.device_token);
-        return send(res, 200, { ok: true }, { 'Set-Cookie': [cookie('session', '', 0), cookie('device_token', '', 0), cookie('scan_pass', '', 0)] });
+        return performCheckin(res, m, ip, body, cookies, true);
       }
 
       if (req.method === 'POST' && pathname === '/api/checkin') {
@@ -295,8 +287,9 @@ function createApp(options = {}) {
 
       if (req.method === 'POST' && pathname === '/api/admin/login') {
         if (isRateLimited('admin:' + ip)) return send(res, 429, { ok: false, error: '尝试太频繁，请稍后再试' });
-        if (!store.verifyAdminPass(String(body.password || ''))) return send(res, 401, { ok: false, error: '管理密码错误' });
-        const token = store.createAdminSession();
+        const name = String(body.name || '').trim();
+        if (!store.verifyAdminPass(name, String(body.password || ''))) return send(res, 401, { ok: false, error: '管理员账号或密码错误' });
+        const token = store.createAdminSession(name);
         return send(res, 200, { ok: true }, { 'Set-Cookie': cookie('admin_session', token, 12 * 3600) });
       }
 
@@ -327,7 +320,7 @@ function createApp(options = {}) {
             settings: { mode, openEnabled, targetWifiSsid }, signedNames });
         }
         return send(res, 200, {
-          ...live, settings, windows, focus, members: report.members, checkins: report.checkins, leaves: report.leaves,
+          ...live, adminName, settings, windows, focus, members: report.members, checkins: report.checkins, leaves: report.leaves,
           leaveOptions: [...report.activities.values()].map(({ key, label, start }) => ({ key, label, start })),
           recentClientIps: listRecentIps()
         });
@@ -335,6 +328,12 @@ function createApp(options = {}) {
 
       if (req.method === 'POST' && pathname === '/api/admin/members/import') {
         return send(res, 200, { ok: true, ...store.importMembers(body.text || '') });
+      }
+      if (req.method === 'POST' && pathname === '/api/admin/members/unbind') {
+        const id = Number(body.id);
+        if (!store.getMemberById(id)) return send(res, 404, { ok: false, error: '成员不存在' });
+        store.unbindDevice(id);
+        return send(res, 200, { ok: true });
       }
       if (req.method === 'POST' && pathname === '/api/admin/members/status') {
         store.setMemberActive(Number(body.id), Boolean(body.active));
@@ -364,7 +363,7 @@ function createApp(options = {}) {
       }
 
       if (req.method === 'POST' && pathname === '/api/admin/settings') {
-        saveSettings(store, body, nowFn());
+        saveSettings(store, body, nowFn(), adminName);
         if (body.newAdminPass) return send(res, 200, { ok: true }, { 'Set-Cookie': cookie('admin_session', '', 0) });
         return send(res, 200, { ok: true });
       }
@@ -392,12 +391,12 @@ function createApp(options = {}) {
           filename = `summary-${from}-${to}.csv`;
         } else {
           const { checkins: rows, leaves } = report;
-          lines = ['\uFEFF日期,姓名,时段,状态,签到时间,IP,备注/原因'];
+          lines = ['\uFEFF日期,姓名,时段,状态,签到时间,IP,备注/原因,设备码'];
           for (const r of rows) {
             const st = r.status === 'late' ? '迟到' : '正常';
-            lines.push([r.date, r.name, r.label, st, `${r.date} ${fmtTime(r.ts)}`, r.ip, r.note].map(csvEscape).join(','));
+            lines.push([r.date, r.name, r.label, st, `${r.date} ${fmtTime(r.ts)}`, r.ip, r.note, r.device_code].map(csvEscape).join(','));
           }
-          for (const l of leaves) lines.push([l.date, l.name, l.label, '请假', '', '', l.reason].map(csvEscape).join(','));
+          for (const l of leaves) lines.push([l.date, l.name, l.label, '请假', '', '', l.reason, ''].map(csvEscape).join(','));
           filename = `checkin-${from}-${to}.csv`;
         }
         return send(res, 200, lines.join('\r\n'), { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${filename}"` });

@@ -73,6 +73,7 @@ async function loadOverview(resetForms = false) {
   document.getElementById('loginMain').classList.add('hidden');
   document.getElementById('adminBody').classList.remove('hidden');
   document.getElementById('pageTitle').textContent = overview.siteTitle;
+  document.getElementById('signedAdmin').textContent = overview.adminName;
   if (initial || resetForms) renderForms(initial ? 'all' : currentTab);
   renderMembers();
   renderLive();
@@ -160,15 +161,15 @@ function renderLive() {
   const records = [...o.checkins, ...o.leaves].filter(entry => !picker.value || entry.window_key === picker.value);
   const items = records.map(entry => ({
     type: entry.ts ? 'checkin' : 'leave', name: entry.name, win: entry.label,
-    status: entry.status, ts: entry.ts || entry.created_at, ip: entry.ip || '-', note: entry.note || entry.reason || ''
+    status: entry.status, ts: entry.ts || entry.created_at, ip: entry.ip || '-', device: entry.device_code || '-', note: entry.note || entry.reason || ''
   }));
   items.sort((a, b) => b.ts.localeCompare(a.ts));
 
   const body = document.getElementById('recordsBody');
   body.innerHTML = items.length ? items.map((it) => {
     const badge = statusBadge(it.status);
-    return `<tr><td>${window.UI.escapeHtml(it.name)}</td><td>${window.UI.escapeHtml(it.win)}</td><td>${badge}</td><td>${it.type === 'checkin' ? window.UI.formatTime(it.ts) : '-'}</td><td>${window.UI.escapeHtml(it.ip)}</td><td>${window.UI.escapeHtml(it.note)}</td></tr>`;
-  }).join('') : '<tr><td colspan="6" class="blank">暂无记录</td></tr>';
+    return `<tr><td>${window.UI.escapeHtml(it.name)}</td><td>${window.UI.escapeHtml(it.win)}</td><td>${badge}</td><td>${it.type === 'checkin' ? window.UI.formatTime(it.ts) : '-'}</td><td>${window.UI.escapeHtml(it.ip)}</td><td><code>${it.device}</code></td><td>${window.UI.escapeHtml(it.note)}</td></tr>`;
+  }).join('') : '<tr><td colspan="7" class="blank">暂无记录</td></tr>';
 }
 
 function statusBadge(status) {
@@ -211,16 +212,18 @@ function renderMembers() {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td><strong>${window.UI.escapeHtml(m.name)}</strong></td>` +
       `<td>${m.has_pass ? '<span class="badge ok">已设</span>' : '<span class="badge warn">未设</span>'}</td>` +
+      `<td><code>${m.device_code || '未绑定'}</code></td>` +
       `<td><span class="badge ${m.active ? 'ok' : 'muted'}">${m.active ? '启用' : '停用'}</span></td>` +
       `<td>${lc ? `${lc} 个时段` : '-'}</td>` +
       `<td><div style="display:flex;gap:6px;flex-wrap:wrap">` +
       `<button type="button" class="small" data-act="leave" data-id="${m.id}">请假</button>` +
       (lc ? `<button type="button" class="small" data-act="unleave" data-id="${m.id}">撤销</button>` : '') +
       `<button type="button" class="small" data-act="pass" data-id="${m.id}">口令</button>` +
+      (m.device_code ? `<button type="button" class="small" data-act="unbind" data-id="${m.id}">解绑</button>` : '') +
       `<button type="button" class="small ${m.active ? 'danger' : ''}" data-act="toggle" data-id="${m.id}">${m.active ? '停用' : '启用'}</button></div></td>`;
     mb.appendChild(tr);
   }
-  if (!mb.childElementCount) mb.innerHTML = '<tr><td colspan="5" class="blank">' + (query ? '未找到该成员' : '请先导入成员') + '</td></tr>';
+  if (!mb.childElementCount) mb.innerHTML = '<tr><td colspan="6" class="blank">' + (query ? '未找到该成员' : '请先导入成员') + '</td></tr>';
 }
 
 function renderRecentIps() {
@@ -314,7 +317,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const errEl = document.getElementById('adminLoginErr');
     errEl.classList.add('hidden');
     try {
-      await api('/api/admin/login', { method: 'POST', body: { password: document.getElementById('adminPass').value } });
+      const name = document.getElementById('adminName').value.trim();
+      if (!name) throw new Error('请输入管理员账号');
+      await api('/api/admin/login', { method: 'POST', body: { name, password: document.getElementById('adminPass').value } });
+      document.getElementById('adminPass').value = '';
       document.getElementById('viewDate').value = localToday();
       await loadOverview();
       const next = new URLSearchParams(window.location.search).get('next');
@@ -456,10 +462,20 @@ document.addEventListener('DOMContentLoaded', () => {
         await api('/api/admin/leaves/remove', { method: 'POST', body: { memberId: id, date: overview.date, windowKey: 'all' } });
         await loadOverview();
         showAlert(`已撤销「${member.name}」当天请假`, 'ok');
+      } else if (btn.dataset.act === 'unbind') {
+        UI.openModal({
+          title: `解绑设备 · ${member.name}`, confirmText: '确认解绑',
+          bodyHtml: `<p>设备码 <code>${member.device_code}</code> 将立即失效。历史签到保留，下次签到时可绑定新浏览器。</p>`,
+          onConfirm: async () => {
+            await api('/api/admin/members/unbind', { method: 'POST', body: { id } });
+            await loadOverview();
+            showAlert('已解绑，请用新浏览器重新签到', 'ok');
+          }
+        });
       } else if (btn.dataset.act === 'pass') {
         window.UI.openModal({
           title: `设置口令 - ${member.name}`, confirmText: '保存口令',
-          bodyHtml: `<label class="field">新口令（留空清除口令）<input id="modalPass" type="password" placeholder="输入口令" /></label>`,
+          bodyHtml: `<label class="field">新口令（留空清除口令）<input id="modalPass" type="password" placeholder="输入口令" /></label><p>保存后将解除原浏览器绑定。</p>`,
           onConfirm: async (dlg) => {
             const pass = dlg.querySelector('#modalPass').value;
             await api('/api/admin/members/pass', { method: 'POST', body: { id, pass } });

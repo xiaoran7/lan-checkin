@@ -43,6 +43,19 @@
       <div class="muted" style="font-size:12px;margin-top:8px">当前来源 IP：<span id="myIp">-</span></div>
     </section>
 
+    <section id="scanner" class="step-card hidden">
+      <button type="button" class="primary big" id="scanBtn" data-icon="qr">打开相机扫码</button>
+      <p id="scanHint" class="muted" role="status" hidden></p>
+      <dialog id="camera" class="modal" aria-labelledby="cameraTitle">
+        <div class="modal-body">
+          <h2 id="cameraTitle">对准现场签到码</h2>
+          <video id="preview" muted playsinline></video>
+          <p id="cameraStatus" class="muted" role="status"></p>
+          <a href="/assets/jsQR.LICENSE" target="_blank" rel="noopener" class="muted">jsQR · Apache 2.0</a>
+          <form method="dialog" class="modal-actions"><button>关闭相机</button></form>
+        </div>
+      </dialog>
+    </section>
     <div id="alert" class="banner hidden" role="status" aria-live="polite"></div>
 
     <section class="step-card hidden" id="loginCard" aria-labelledby="loginTitle">
@@ -73,10 +86,10 @@
     <section class="step-card hidden" id="signCard" aria-labelledby="currentNameHeading">
       <div class="card-head">
         <div>
-          <div class="muted" style="font-size:12px">已绑定本机身份</div>
+          <div class="muted" style="font-size:12px">已绑定本浏览器</div>
           <h2 id="currentNameHeading" style="font-size:22px;margin-top:2px"><span id="currentName"></span></h2>
         </div>
-        <button id="logoutBtn" type="button" class="small">切换人员</button>
+        <div class="device-info">设备码 <span id="deviceHelp"></span><br><code id="deviceCode"></code></div>
       </div>
       <label class="field" for="noteInput">备注（选填）
         <input id="noteInput" maxlength="100" placeholder="如外出公干" />
@@ -94,6 +107,7 @@
     </footer>
   </main>
   <script src="/assets/ui.js"></script>
+  <script src="/assets/scanner.js" defer></script>
   <script src="/assets/app.js" defer></script>
 </body>
 </html>

@@ -3,6 +3,7 @@ let statusData = null;
 let submitting = false;
 let selectedMemberId = '';
 let alertTimer = null;
+let scanError = '';
 
 function qrTokenFromUrl() { return new URLSearchParams(window.location.search).get('k') || ''; }
 let cutoff = 0;
@@ -102,6 +103,7 @@ function render() {
   const timer = document.getElementById('deadline');
   const myCur = d.currentWindow && d.myCheckins.find(entry => entry.window_key === d.currentWindow.key);
   const ready = canSignNow(d) && !myCur;
+  scanner.show(Boolean(d.networkOk && d.openEnabled && d.currentWindow && d.mode === 'qr' && !ready && !myCur));
   document.getElementById('networkGuide').classList.toggle('hidden', d.networkOk || Boolean(myCur));
   let state = 'waiting';
   let iconName = 'clock';
@@ -127,7 +129,7 @@ function render() {
   } else if (!ready) {
     iconName = 'qr';
     title = '请扫描现场码';
-    sub = d.qrError?.includes('过期') ? '二维码已过期，请重新扫码' : '扫描大屏或海报上的最新二维码';
+    sub = scanError || '扫描大屏或海报上的最新二维码';
   } else {
     state = d.currentPhase === 'late' ? 'late' : 'ready';
     title = d.currentWindow.label;
@@ -164,6 +166,7 @@ function render() {
 
   if (d.member) {
     document.getElementById('currentName').textContent = d.member.name;
+    document.getElementById('deviceCode').textContent = d.member.device_code;
     const btn = document.getElementById('checkinBtn');
     document.getElementById('noteInput').closest('label').classList.toggle('hidden', !canSignNow(d) || Boolean(myCur));
     btn.classList.toggle('hidden', !ready);
@@ -182,6 +185,8 @@ async function refresh() {
   const previous = statusData;
   statusData = await api('/api/status' + (k ? '?k=' + encodeURIComponent(k) : ''));
   statusData.receivedAt = Date.now();
+  if (statusData.qrValid || previous?.currentWindow?.key !== statusData.currentWindow?.key || previous?.date !== statusData.date) scanError = '';
+  if (k && statusData.qrError) scanError = statusData.qrError.includes('过期') ? '二维码已过期，请重新扫码' : '二维码无效，请重新扫码';
   if (document.getElementById('alert').classList.contains('err')) document.getElementById('alert').classList.add('hidden');
   if (k || new URLSearchParams(location.search).has('p')) window.history.replaceState({}, '', window.location.pathname);
   if (JSON.stringify(previous?.memberOptions) !== JSON.stringify(statusData.memberOptions) ||
@@ -202,7 +207,8 @@ async function refresh() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  document.getElementById('bindHelpSlot').innerHTML = UI.helpIcon('签到后，本设备将记住你的身份 180 天。共用设备可在完成后切换人员。');
+  document.getElementById('bindHelpSlot').innerHTML = UI.helpIcon('首次签到后账号与浏览器一对一绑定 180 天。请用自己的常用浏览器，换机或清除数据后请联系管理员解绑。');
+  document.getElementById('deviceHelp').innerHTML = UI.helpIcon('换机请联系管理员核对设备码并解绑。设备码不能用于登录。');
   document.getElementById('memberSearch').addEventListener('input', renderMemberGrid);
   document.getElementById('memberGrid').addEventListener('click', (e) => {
     const btn = e.target.closest('.member-tile');
@@ -249,13 +255,6 @@ document.addEventListener('DOMContentLoaded', () => {
       submitting = false;
       render();
     }
-  });
-
-  document.getElementById('logoutBtn').addEventListener('click', async () => {
-    try {
-      await api('/api/logout', { method: 'POST' });
-      location.replace('/');
-    } catch (error) { formError(error.message, 'signErr'); }
   });
 
   document.getElementById('checkinBtn').addEventListener('click', async () => {

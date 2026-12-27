@@ -1,6 +1,6 @@
 {
   "name": "lan-checkin",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "license": "MIT",
   "private": true,
   "description": "组内局域网 IP 签到网站（零第三方依赖，Node 24 内置 SQLite）",

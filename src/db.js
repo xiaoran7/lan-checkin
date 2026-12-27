@@ -33,18 +33,18 @@ function openDb(filePath, nowFn = () => new Date()) {
       active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS sessions (
-      token_hash TEXT PRIMARY KEY,
-      member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
-      expires_at INTEGER NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS device_tokens (
       token_hash TEXT PRIMARY KEY,
       member_id INTEGER NOT NULL REFERENCES members(id) ON DELETE CASCADE,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS admins (
+      name TEXT PRIMARY KEY NOT NULL,
+      pass_hash TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS admin_sessions (
       token_hash TEXT PRIMARY KEY,
+      admin_name TEXT NOT NULL REFERENCES admins(name) ON DELETE CASCADE,
       expires_at INTEGER NOT NULL
     );
     DELETE FROM meta WHERE key GLOB 'admin_token_*';
@@ -80,6 +80,27 @@ function openDb(filePath, nowFn = () => new Date()) {
       UNIQUE(member_id, date, window_key)
     );
   `);
+
+  if (!db.prepare('PRAGMA table_info(checkins)').all().some(column => column.name === 'device_code')) {
+    transaction(() => db.exec(`
+      ALTER TABLE checkins ADD COLUMN device_code TEXT;
+      DROP TABLE IF EXISTS sessions;
+      DELETE FROM device_tokens WHERE rowid NOT IN (SELECT MAX(rowid) FROM device_tokens GROUP BY member_id);
+      CREATE UNIQUE INDEX device_owner ON device_tokens(member_id);
+    `));
+  }
+  if (!db.prepare('PRAGMA table_info(admin_sessions)').all().some(column => column.name === 'admin_name')) {
+    transaction(() => db.exec(`
+      DELETE FROM admin_sessions;
+      ALTER TABLE admin_sessions ADD COLUMN admin_name TEXT REFERENCES admins(name) ON DELETE CASCADE;
+    `));
+  }
+  if (db.prepare("SELECT 1 FROM meta WHERE key = 'admin_pass_hash'").get()) {
+    transaction(() => db.exec(`
+      INSERT INTO admins SELECT 'admin', value FROM meta WHERE key = 'admin_pass_hash';
+      DELETE FROM meta WHERE key = 'admin_pass_hash';
+    `));
+  }
 
   const getMeta = (key) => db.prepare('SELECT value FROM meta WHERE key = ?').get(key)?.value ?? null;
   const setMeta = (key, value) => db.prepare('INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value));
@@ -130,9 +151,10 @@ function openDb(filePath, nowFn = () => new Date()) {
   }
 
   function revokeMember(id) {
-    db.prepare('DELETE FROM sessions WHERE member_id = ?').run(id);
     db.prepare('DELETE FROM device_tokens WHERE member_id = ?').run(id);
   }
+
+  const deviceCutoff = () => new Date(nowFn().getTime() - 180 * 86400000).toISOString();
 
   if (!db.prepare('SELECT 1 FROM plans LIMIT 1').get()) {
     transaction(() => {
@@ -171,20 +193,20 @@ function openDb(filePath, nowFn = () => new Date()) {
       return s;
     },
     bumpQrGen: () => setMeta('qr_gen', Number(getMeta('qr_gen') || 0) + 1),
-    getOrInitAdminHash: (initialPass) => {
-      let hash = getMeta('admin_pass_hash');
-      if (!hash) {
-        if (!initialPass?.trim()) throw new Error('首次启动请设置环境变量 ADMIN_PASSWORD');
-        hash = hashSecret(initialPass);
-        setMeta('admin_pass_hash', hash);
-      }
-      return hash;
+    initAdmin(initialPass) {
+      if (db.prepare('SELECT 1 FROM admins LIMIT 1').get()) return;
+      if (!initialPass?.trim()) throw new Error('首次启动请设置环境变量 ADMIN_PASSWORD');
+      this.addAdmin('admin', initialPass);
     },
-    setAdminPass(pass) {
-      setMeta('admin_pass_hash', hashSecret(pass));
-      db.exec('DELETE FROM admin_sessions');
+    addAdmin(name, pass) {
+      db.prepare('INSERT INTO admins(name, pass_hash) VALUES(?, ?)').run(name, hashSecret(pass));
     },
-    verifyAdminPass: (pass) => verifySecret(pass, getMeta('admin_pass_hash')),
+    setAdminPass(name, pass) {
+      if (pass.trim().length < 12) throw new Error('管理密码至少 12 位');
+      db.prepare('UPDATE admins SET pass_hash = ? WHERE name = ?').run(hashSecret(pass), name);
+      db.prepare('DELETE FROM admin_sessions WHERE admin_name = ?').run(name);
+    },
+    verifyAdminPass: (name, pass) => verifySecret(pass, db.prepare('SELECT pass_hash FROM admins WHERE name = ?').get(name)?.pass_hash),
     addMember(name, pass) {
       const clean = String(name || '').trim();
       if (!clean || clean.length > 40) throw new Error('姓名不能为空且不超过 40 字');
@@ -214,8 +236,10 @@ function openDb(filePath, nowFn = () => new Date()) {
       });
     },
     setMemberPass(id, pass) {
-      db.prepare('UPDATE members SET pass_hash = ? WHERE id = ?').run(pass ? hashSecret(String(pass)) : '', Number(id));
-      revokeMember(id);
+      transaction(() => {
+        db.prepare('UPDATE members SET pass_hash = ? WHERE id = ?').run(pass ? hashSecret(String(pass)) : '', Number(id));
+        revokeMember(id);
+      });
     },
     generateMissingPasses() {
       const members = db.prepare("SELECT id, name FROM members WHERE active = 1 AND pass_hash = '' ORDER BY id").all();
@@ -229,36 +253,28 @@ function openDb(filePath, nowFn = () => new Date()) {
     findMemberByName: (name) => db.prepare('SELECT * FROM members WHERE name = ?').get(String(name || '').trim()),
     getMemberById: (id) => db.prepare('SELECT * FROM members WHERE id = ?').get(Number(id)),
     listActiveMemberOptions: () => db.prepare("SELECT id, name, CASE WHEN pass_hash != '' THEN 1 ELSE 0 END AS need_pass FROM members WHERE active = 1 ORDER BY id").all(),
-    listMembers: () => db.prepare("SELECT id, name, active, created_at, CASE WHEN pass_hash != '' THEN 1 ELSE 0 END AS has_pass FROM members ORDER BY id").all(),
-    createSession(memberId, hours = 12) {
-      const token = crypto.randomBytes(24).toString('hex');
-      db.prepare('INSERT INTO sessions(token_hash, member_id, expires_at) VALUES(?, ?, ?)').run(hashToken(token), memberId, nowFn().getTime() + hours * 3600 * 1000);
-      return token;
-    },
-    getSessionMember(token) {
-      if (!token) return null;
-      const row = db.prepare('SELECT s.expires_at, m.id, m.name, m.active FROM sessions s JOIN members m ON m.id = s.member_id WHERE s.token_hash = ?').get(hashToken(token));
-      return row && row.expires_at > nowFn().getTime() && row.active ? { id: row.id, name: row.name } : null;
-    },
-    deleteSession(token) { if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hashToken(token)); },
-    bindDevice(memberId) {
-      const token = crypto.randomBytes(24).toString('hex');
-      db.prepare('INSERT INTO device_tokens(token_hash, member_id, created_at) VALUES(?, ?, ?)').run(hashToken(token), memberId, nowFn().toISOString());
-      return token;
-    },
-    deleteDevice(token) {
-      if (token) db.prepare('DELETE FROM device_tokens WHERE token_hash = ?').run(hashToken(token));
-    },
+    listMembers: () => db.prepare(`SELECT m.id, m.name, m.active, m.created_at, m.pass_hash != '' AS has_pass,
+        upper(substr(d.token_hash, 1, 12)) AS device_code FROM members m
+        LEFT JOIN device_tokens d ON d.member_id = m.id AND d.created_at > ? ORDER BY m.id`).all(deviceCutoff()),
+    unbindDevice: revokeMember,
     getMemberByDeviceToken(token) {
       if (!token) return null;
-      const row = db.prepare('SELECT m.id, m.name FROM device_tokens d JOIN members m ON m.id = d.member_id WHERE d.token_hash = ? AND m.active = 1 AND d.created_at > ?').get(hashToken(token), new Date(nowFn().getTime() - 180 * 86400000).toISOString());
-      return row ? { id: row.id, name: row.name } : null;
+      return db.prepare(`SELECT m.id, m.name, upper(substr(d.token_hash, 1, 12)) AS device_code
+        FROM device_tokens d JOIN members m ON m.id = d.member_id
+        WHERE d.token_hash = ? AND m.active = 1 AND d.created_at > ?`).get(hashToken(token), deviceCutoff()) || null;
     },
-    recordCheckin(memberId, date, windowKey, ip, note = '', nowIso = nowFn().toISOString()) {
+    recordCheckin(memberId, token, date, windowKey, ip, note = '') {
+      const digest = hashToken(token);
+      const nowIso = nowFn().toISOString();
       return transaction(() => {
-        const inserted = db.prepare(`INSERT INTO checkins(member_id, date, window_key, ip, ts, note)
-          VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(member_id, date, window_key) DO NOTHING`)
-          .run(memberId, date, windowKey, ip, nowIso, String(note || '').slice(0, 100));
+        db.prepare('DELETE FROM device_tokens WHERE created_at <= ?').run(deviceCutoff());
+        db.prepare('INSERT OR IGNORE INTO device_tokens VALUES (?, ?, ?)').run(digest, memberId, nowIso);
+        if (!db.prepare('SELECT 1 FROM device_tokens WHERE token_hash = ? AND member_id = ?').get(digest, memberId)) {
+          return null;
+        }
+        const inserted = db.prepare(`INSERT INTO checkins(member_id, date, window_key, ip, ts, note, device_code)
+          VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(member_id, date, window_key) DO NOTHING`)
+          .run(memberId, date, windowKey, ip, nowIso, String(note || '').slice(0, 100), digest.slice(0, 12).toUpperCase());
         if (inserted.changes) {
           const win = getWindows().find(item => item.key === windowKey);
           if (win) freezeActivity(date, win);
@@ -268,7 +284,7 @@ function openDb(filePath, nowFn = () => new Date()) {
       });
     },
     listCheckins({ date, from, to } = {}) {
-      let sql = `SELECT c.id, c.date, c.window_key, c.ip, c.ts, c.note, m.id AS member_id, m.name
+      let sql = `SELECT c.id, c.date, c.window_key, c.ip, c.ts, c.note, c.device_code, m.id AS member_id, m.name
                  FROM checkins c JOIN members m ON m.id = c.member_id WHERE 1`;
       const params = [];
       if (date) { sql += ' AND c.date = ?'; params.push(date); }
@@ -299,15 +315,15 @@ function openDb(filePath, nowFn = () => new Date()) {
       if (date) return db.prepare('SELECT l.*, m.name FROM leaves l JOIN members m ON m.id = l.member_id WHERE l.date = ?').all(date);
       return db.prepare('SELECT l.*, m.name FROM leaves l JOIN members m ON m.id = l.member_id WHERE l.date >= ? AND l.date <= ?').all(from || todayStr(), to || from || todayStr());
     },
-    createAdminSession() {
+    createAdminSession(name) {
       const token = crypto.randomBytes(32).toString('hex');
       const now = nowFn().getTime();
       db.prepare('DELETE FROM admin_sessions WHERE expires_at <= ?').run(now);
-      db.prepare('INSERT INTO admin_sessions VALUES (?, ?)').run(hashToken(token), now + 12 * 3600000);
+      db.prepare('INSERT INTO admin_sessions(token_hash, expires_at, admin_name) VALUES (?, ?, ?)').run(hashToken(token), now + 12 * 3600000, name);
       return token;
     },
-    hasAdminToken(token) {
-      return Boolean(token && db.prepare('SELECT 1 FROM admin_sessions WHERE token_hash = ? AND expires_at > ?').get(hashToken(token), nowFn().getTime()));
+    sessionAdmin(token) {
+      return token && db.prepare('SELECT admin_name FROM admin_sessions WHERE token_hash = ? AND expires_at > ?').get(hashToken(token), nowFn().getTime())?.admin_name;
     },
     deleteAdminSession(token) {
       db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').run(hashToken(token));
